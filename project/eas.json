@@ -1,0 +1,49 @@
+{
+  "cli": {
+    "version": ">= 12.0.0",
+    "appVersionSource": "remote"
+  },
+  "build": {
+    "development": {
+      "developmentClient": true,
+      "distribution": "internal",
+      "env": {
+        "EXPO_PUBLIC_SUPABASE_URL": "https://ilsnedtjpobyrxqnanas.supabase.co",
+        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imlsc25lZHRqcG9ieXJ4cW5hbmFzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjgzMDA4NzUsImV4cCI6MjA4Mzg3Njg3NX0.5_k1WB1i3YlvHMK2SmRfuWmF8Ra1s0mYsJaGgpZqdSY"
+      },
+      "ios": {
+        "simulator": true
+      }
+    },
+    "preview": {
+      "distribution": "internal",
+      "env": {
+        "EXPO_PUBLIC_SUPABASE_URL": "https://ilsnedtjpobyrxqnanas.supabase.co",
+        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imlsc25lZHRqcG9ieXJ4cW5hbmFzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjgzMDA4NzUsImV4cCI6MjA4Mzg3Njg3NX0.5_k1WB1i3YlvHMK2SmRfuWmF8Ra1s0mYsJaGgpZqdSY"
+      },
+      "ios": {
+        "simulator": false,
+        "buildConfiguration": "Release"
+      }
+    },
+    "production": {
+      "autoIncrement": true,
+      "env": {
+        "EXPO_PUBLIC_SUPABASE_URL": "https://ilsnedtjpobyrxqnanas.supabase.co",
+        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imlsc25lZHRqcG9ieXJ4cW5hbmFzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjgzMDA4NzUsImV4cCI6MjA4Mzg3Njg3NX0.5_k1WB1i3YlvHMK2SmRfuWmF8Ra1s0mYsJaGgpZqdSY"
+      },
+      "ios": {
+        "buildConfiguration": "Release"
+      }
+    }
+  },
+  "submit": {
+    "production": {
+      "ios": {
+        "appleId": "your-apple-id@example.com",
+        "ascAppId": "your-app-store-connect-app-id",
+        "appleTeamId": "your-apple-team-id"
+      }
+    }
+  }
+}

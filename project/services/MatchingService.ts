@@ -1,0 +1,290 @@
+import { supabase } from '@/lib/supabase';
+import { Database } from '@/types/database';
+import { datingPreferencesService } from './DatingPreferencesService';
+
+type UserInteraction = Database['public']['Tables']['user_interactions']['Row'];
+type Match = Database['public']['Tables']['matches']['Row'];
+type ProximityEncounter = Database['public']['Tables']['proximity_encounters']['Row'];
+
+export interface MatchWithProfile extends Match {
+  profile1?: any;
+  profile2?: any;
+  otherProfile?: any;
+}
+
+class MatchingService {
+  async likeProfile(fromProfileId: string, toProfileId: string): Promise<{ match: Match | null; error: Error | null }> {
+    try {
+      // Create the interaction
+      const { error: interactionError } = await supabase
+        .from('user_interactions')
+        .insert({
+          from_profile_id: fromProfileId,
+          to_profile_id: toProfileId,
+          interaction_type: 'like',
+        });
+
+      if (interactionError) {
+        return { match: null, error: interactionError };
+      }
+
+      // Check if a match was created (the trigger handles this)
+      const { data: match, error: matchError } = await supabase
+        .from('matches')
+        .select('*')
+        .or(`and(profile1_id.eq.${Math.min(fromProfileId, toProfileId)},profile2_id.eq.${Math.max(fromProfileId, toProfileId)})`)
+        .single();
+
+      if (matchError && matchError.code !== 'PGRST116') { // PGRST116 = no rows returned
+        return { match: null, error: matchError };
+      }
+
+      return { match: match || null, error: null };
+    } catch (error) {
+      return { match: null, error: error as Error };
+    }
+  }
+
+  async superLikeProfile(fromProfileId: string, toProfileId: string): Promise<{ match: Match | null; error: Error | null }> {
+    try {
+      // Create the interaction
+      const { error: interactionError } = await supabase
+        .from('user_interactions')
+        .insert({
+          from_profile_id: fromProfileId,
+          to_profile_id: toProfileId,
+          interaction_type: 'super_like',
+        });
+
+      if (interactionError) {
+        return { match: null, error: interactionError };
+      }
+
+      // Check if a match was created
+      const { data: match, error: matchError } = await supabase
+        .from('matches')
+        .select('*')
+        .or(`and(profile1_id.eq.${Math.min(fromProfileId, toProfileId)},profile2_id.eq.${Math.max(fromProfileId, toProfileId)})`)
+        .single();
+
+      if (matchError && matchError.code !== 'PGRST116') {
+        return { match: null, error: matchError };
+      }
+
+      return { match: match || null, error: null };
+    } catch (error) {
+      return { match: null, error: error as Error };
+    }
+  }
+
+  async passProfile(fromProfileId: string, toProfileId: string): Promise<{ error: Error | null }> {
+    try {
+      const { error } = await supabase
+        .from('user_interactions')
+        .insert({
+          from_profile_id: fromProfileId,
+          to_profile_id: toProfileId,
+          interaction_type: 'pass',
+        });
+
+      return { error };
+    } catch (error) {
+      return { error: error as Error };
+    }
+  }
+
+  async getMatches(profileId: string): Promise<{ matches: MatchWithProfile[]; error: Error | null }> {
+    try {
+      const { data: matches, error } = await supabase
+        .from('matches')
+        .select(`
+          *,
+          profile1:profiles!matches_profile1_id_fkey(
+            id,
+            name,
+            age,
+            bio,
+            location,
+            occupation,
+            verified,
+            interests,
+            profile_photos(*)
+          ),
+          profile2:profiles!matches_profile2_id_fkey(
+            id,
+            name,
+            age,
+            bio,
+            location,
+            occupation,
+            verified,
+            interests,
+            profile_photos(*)
+          )
+        `)
+        .or(`profile1_id.eq.${profileId},profile2_id.eq.${profileId}`)
+        .eq('is_active', true)
+        .order('matched_at', { ascending: false });
+
+      if (error) {
+        return { matches: [], error };
+      }
+
+      // Add the other profile for easier access
+      const matchesWithOtherProfile = matches?.map(match => ({
+        ...match,
+        otherProfile: match.profile1_id === profileId ? match.profile2 : match.profile1,
+      })) || [];
+
+      return { matches: matchesWithOtherProfile, error: null };
+    } catch (error) {
+      return { matches: [], error: error as Error };
+    }
+  }
+
+  async unmatch(matchId: string): Promise<{ error: Error | null }> {
+    try {
+      const { error } = await supabase
+        .from('matches')
+        .update({ is_active: false })
+        .eq('id', matchId);
+
+      return { error };
+    } catch (error) {
+      return { error: error as Error };
+    }
+  }
+
+  async recordProximityEncounter(
+    profile1Id: string,
+    profile2Id: string,
+    encounter: Omit<ProximityEncounter, 'id' | 'profile1_id' | 'profile2_id' | 'created_at'>
+  ): Promise<{ encounter: ProximityEncounter | null; error: Error | null }> {
+    try {
+      const { data, error } = await supabase
+        .from('proximity_encounters')
+        .insert({
+          profile1_id: profile1Id,
+          profile2_id: profile2Id,
+          ...encounter,
+        })
+        .select()
+        .single();
+
+      return { encounter: data, error };
+    } catch (error) {
+      return { encounter: null, error: error as Error };
+    }
+  }
+
+  async getProximityMatches(profileId: string): Promise<{ matches: any[]; error: Error | null }> {
+    try {
+      // Get enhanced proximity scores with dating preferences
+      const { scores, error: scoresError } = await datingPreferencesService.getEnhancedProximityScores(profileId);
+
+      if (scoresError) {
+        return { matches: [], error: scoresError };
+      }
+
+      // Get profiles for users with good proximity scores
+      const profileIds = scores
+        .filter(score => score.totalScore > 40 && score.isCompatible)
+        .map(score => score.userId);
+
+      if (profileIds.length === 0) {
+        return { matches: [], error: null };
+      }
+
+      const { data: profiles, error: profilesError } = await supabase
+        .from('profiles')
+        .select(`
+          *,
+          profile_photos(*)
+        `)
+        .in('id', profileIds);
+
+      if (profilesError) {
+        return { matches: [], error: profilesError };
+      }
+
+      // Combine profiles with their proximity scores
+      const proximityMatches = profiles?.map(profile => {
+        const score = scores.find(s => s.userId === profile.id);
+        return {
+          ...profile,
+          photos: profile.profile_photos || [],
+          proximityScore: {
+            ...score,
+            score: score?.totalScore || 0,
+            totalEncounters: score?.breakdown.frequency || 0,
+            averageDistance: 50, // Mock data
+            lastEncounter: new Date(),
+          },
+          matchReason: this.generateMatchReason(score),
+        };
+      }) || [];
+
+      return { matches: proximityMatches, error: null };
+    } catch (error) {
+      return { matches: [], error: error as Error };
+    }
+  }
+
+  private generateMatchReason(score: any): string {
+    if (!score) return 'Compatible based on your preferences';
+
+    if (score.preferenceScore > 80) {
+      return `High compatibility match (${score.preferenceScore}% preference match)`;
+    } else if (score.interestScore > 30) {
+      return `You share ${Math.floor(score.interestScore / 8)} interests in common`;
+    } else if (score.proximityScore > 70) {
+      return 'You were in the same area recently';
+    } else {
+      return 'Compatible based on your preferences';
+    }
+  }
+
+  async getLikesReceived(profileId: string): Promise<{ likes: UserInteraction[]; error: Error | null }> {
+    try {
+      const { data: likes, error } = await supabase
+        .from('user_interactions')
+        .select(`
+          *,
+          from_profile:profiles!user_interactions_from_profile_id_fkey(
+            id,
+            name,
+            age,
+            bio,
+            location,
+            occupation,
+            verified,
+            interests,
+            profile_photos(*)
+          )
+        `)
+        .eq('to_profile_id', profileId)
+        .in('interaction_type', ['like', 'super_like'])
+        .order('created_at', { ascending: false });
+
+      return { likes: likes || [], error };
+    } catch (error) {
+      return { likes: [], error: error as Error };
+    }
+  }
+
+  async getInteractionHistory(profileId: string): Promise<{ interactions: UserInteraction[]; error: Error | null }> {
+    try {
+      const { data: interactions, error } = await supabase
+        .from('user_interactions')
+        .select('*')
+        .eq('from_profile_id', profileId)
+        .order('created_at', { ascending: false });
+
+      return { interactions: interactions || [], error };
+    } catch (error) {
+      return { interactions: [], error: error as Error };
+    }
+  }
+}
+
+export const matchingService = new MatchingService();

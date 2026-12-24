@@ -1,0 +1,92 @@
+Product
+
+App: Mobile-only proximity dating app (Tinder-like).
+
+Platforms: iOS + Android only (Expo React Native + EAS). No web build/runtime assumptions.
+
+Core value: Proprietary matching algorithm weighted primarily by proximity + time near each other, confirmed by GPS + Bluetooth (BLE). Secondary weights: interests, hobbies, physical preferences, relationship goals.
+
+Safety: Users can define Private Zones (home/work/etc.) that are geofenced/blocked so the app never surfaces or matches in those zones.
+
+Permissions & Background Goal
+
+Product goal includes always-on/background scanning (location + BLE).
+
+Changes must not break current permission flows; if new permissions are introduced, add them incrementally with clear UX/guardrails.
+
+Data Contract (Supabase)
+Profile Photos: Storage + DB Rules (NON-NEGOTIABLE)
+
+Upload destination: Supabase Storage bucket profile-photos.
+
+Database source of truth: profile_photos table.
+
+DB must store clean URL only in photo_url (no cache-busting query params).
+
+Also store file_path in DB as the Supabase storage object path for deletion/cleanup.
+
+Never store: local device URIs, File objects, Blob objects, placeholder objects, or 0-byte records.
+
+Native Upload Guardrails (Expo RN)
+
+Do NOT use File/Blob construction on native (no new File(), no fetch(file://...).blob() patterns).
+
+Always use a native-safe pipeline:
+
+Pick image with Expo Image Picker (get asset.uri, mimeType, fileSize).
+
+Use expo-file-system to validate + read:
+
+FileSystem.getInfoAsync(uri) must show exists: true and size > 0.
+
+FileSystem.readAsStringAsync(uri, { encoding: Base64 }).
+
+Convert base64 → Uint8Array.
+
+Upload bytes: supabase.storage.from('profile-photos').upload(path, bytes, { contentType, upsert }).
+
+Verify upload using supabase.storage.from('profile-photos').download(path) and confirm downloaded size > 0.
+
+Only after verification, insert DB row with:
+
+photo_url = getPublicUrl(path).publicUrl (clean)
+
+file_path = path
+
+Cache-busting: allowed only in UI rendering state (e.g., append ?t=... at render time), never persisted to DB.
+
+Deletion Rules
+
+Deleting a photo must delete:
+
+storage object using file_path, then
+
+DB row in profile_photos,
+
+and update local UI state from the authoritative DB result.
+
+No "optimistic delete only" unless it revalidates from DB immediately afterward.
+
+Engineering Workflow Rules (Bolt)
+
+Make small incremental changes; don't rewrite large sections without a plan.
+
+Keep MVP functional after each change.
+
+When changing data flows, include explicit verification steps (logs, DB checks, storage checks).
+
+For iOS/Android, don't rely on web-only APIs or assumptions.
+
+Definition of Done (Photos)
+
+Upload produces non-zero bytes in storage.
+
+profile_photos row created with:
+
+clean photo_url
+
+correct file_path
+
+App renders the new photo without requiring logout/refresh.
+
+Delete removes the image permanently (does not reappear) after refresh/reload.
