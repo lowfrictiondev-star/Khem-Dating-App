@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   View,
   Text,
@@ -6,17 +6,20 @@ import {
   ScrollView,
   TouchableOpacity,
   Image,
+  Modal,
+  Platform,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { MatchCard } from '@/components/MatchCard';
 import { mockUsers } from '@/data/mockUsers';
 import { Match } from '@/types/User';
-import { Heart, MessageCircle, Users } from 'lucide-react-native';
+import { useProximityMatching } from '@/hooks/useProximityMatching';
+import { Heart, Users } from 'lucide-react-native';
 import { colors } from '@/theme/colors';
 
 // Mock matches data
-const mockMatches: Match[] = [
+const mockMatches: Match[] = __DEV__ && Platform.OS !== 'web' ? [
   {
     id: '1',
     user: mockUsers[0],
@@ -32,13 +35,19 @@ const mockMatches: Match[] = [
     user: mockUsers[2],
     matchedAt: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000), // 3 days ago
   },
-];
+] : [];
 
 export default function MatchesScreen() {
+  const [selectedMatch, setSelectedMatch] = useState<Match | null>(null);
+  const { proximityMatches } = useProximityMatching();
+
   const handleMatchPress = (match: Match) => {
-    // Navigate to chat screen (would implement with router)
-    console.log('Open chat with:', match.user.name);
+    setSelectedMatch(match);
   };
+
+  const selectedProximityMatch = selectedMatch
+    ? proximityMatches.find(match => match.id === selectedMatch.user.id)
+    : undefined;
 
   return (
     <LinearGradient
@@ -56,6 +65,11 @@ export default function MatchesScreen() {
         </View>
 
         <ScrollView style={styles.content} showsVerticalScrollIndicator={false}>
+          {__DEV__ && Platform.OS !== 'web' && (
+            <Text style={styles.demoNotice}>
+              Sample matches and encounter details for preview only.
+            </Text>
+          )}
           {/* New Matches Section */}
           <View style={styles.section}>
             <Text style={styles.sectionTitle}>New Matches</Text>
@@ -109,6 +123,59 @@ export default function MatchesScreen() {
             </View>
           )}
         </ScrollView>
+
+        <Modal
+          visible={selectedMatch !== null}
+          transparent
+          animationType="slide"
+          onRequestClose={() => setSelectedMatch(null)}>
+          <View style={styles.modalOverlay}>
+            <View style={styles.encounterDetails}>
+              <TouchableOpacity
+                style={styles.modalClose}
+                onPress={() => setSelectedMatch(null)}>
+                <Text style={styles.modalCloseText}>Close</Text>
+              </TouchableOpacity>
+              <Text style={styles.encounterTitle}>Shared encounter details</Text>
+              {selectedProximityMatch?.proximityScore.lastVenue ? (
+                <>
+                  {__DEV__ && Platform.OS !== 'web' && <Text style={styles.demoNote}>Sample data for preview</Text>}
+                  <Text style={styles.venueName}>
+                    {selectedProximityMatch.proximityScore.lastVenue.name}
+                  </Text>
+                  <Text style={styles.venueAddress}>
+                    {selectedProximityMatch.proximityScore.lastVenue.address},{' '}
+                    {selectedProximityMatch.proximityScore.lastVenue.city}
+                  </Text>
+                  <Text style={styles.encounterMetric}>
+                    Estimated distance: {getDistanceRange(selectedProximityMatch.proximityScore.averageDistance)}
+                  </Text>
+                  <Text style={styles.encounterMetric}>
+                    Time nearby: {formatDuration(selectedProximityMatch.proximityScore.lastEncounterDuration)}
+                  </Text>
+                  <Text style={styles.encounterMetric}>
+                    Most recent: {selectedProximityMatch.proximityScore.lastEncounter.toLocaleDateString()}
+                  </Text>
+                  {selectedProximityMatch.proximityScore.sharedLocations.map(location => (
+                    <View key={location.venueId} style={styles.sharedLocation}>
+                      <Text style={styles.venueName}>{location.venue.name}</Text>
+                      <Text style={styles.venueAddress}>
+                        {location.venue.address}, {location.venue.city}
+                      </Text>
+                      <Text style={styles.encounterMetric}>
+                        {location.visitCount} shared visits
+                      </Text>
+                    </View>
+                  ))}
+                </>
+              ) : (
+                <Text style={styles.venueAddress}>
+                  No verified shared-encounter details are available for this match.
+                </Text>
+              )}
+            </View>
+          </View>
+        </Modal>
       </SafeAreaView>
     </LinearGradient>
   );
@@ -230,4 +297,80 @@ const styles = StyleSheet.create({
     color: 'rgba(255,255,255,0.6)',
     textAlign: 'center',
   },
+  demoNotice: {
+    color: colors.accent,
+    textAlign: 'center',
+    padding: 12,
+    fontFamily: 'Inter-Medium',
+  },
+  modalOverlay: {
+    flex: 1,
+    justifyContent: 'flex-end',
+    backgroundColor: 'rgba(0,0,0,0.5)',
+  },
+  encounterDetails: {
+    backgroundColor: 'white',
+    padding: 24,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    minHeight: 260,
+  },
+  modalClose: {
+    alignSelf: 'flex-end',
+    padding: 8,
+  },
+  modalCloseText: {
+    fontSize: 14,
+    fontFamily: 'Inter-SemiBold',
+    color: colors.accent,
+  },
+  encounterTitle: {
+    fontSize: 20,
+    fontFamily: 'Inter-Bold',
+    color: '#333',
+    marginBottom: 12,
+  },
+  demoNote: {
+    color: colors.accent,
+    fontSize: 12,
+    fontFamily: 'Inter-SemiBold',
+    marginBottom: 8,
+  },
+  venueName: {
+    fontSize: 17,
+    fontFamily: 'Inter-SemiBold',
+    color: '#333',
+    marginBottom: 4,
+  },
+  venueAddress: {
+    fontSize: 14,
+    fontFamily: 'Inter-Regular',
+    color: '#666',
+    marginBottom: 12,
+  },
+  encounterMetric: {
+    fontSize: 15,
+    fontFamily: 'Inter-Medium',
+    color: '#333',
+    marginBottom: 8,
+  },
+  sharedLocation: {
+    borderTopWidth: 1,
+    borderTopColor: '#eee',
+    paddingTop: 12,
+    marginTop: 4,
+  },
 });
+
+function getDistanceRange(distance: number): string {
+  if (distance <= 10) return 'about 0–10 m';
+  if (distance <= 25) return 'about 10–25 m';
+  if (distance <= 50) return 'about 25–50 m';
+  if (distance <= 100) return 'about 50–100 m';
+  return 'over 100 m';
+}
+
+function formatDuration(durationSeconds: number): string {
+  if (durationSeconds < 60) return 'less than a minute';
+  return `about ${Math.round(durationSeconds / 60)} minutes`;
+}

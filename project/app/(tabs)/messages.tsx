@@ -7,6 +7,7 @@ import {
   TouchableOpacity,
   Image,
   TextInput,
+  Platform,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -16,7 +17,7 @@ import { Match, Message } from '@/types/User';
 import { colors } from '@/theme/colors';
 
 // Mock conversations data
-const mockConversations: (Match & { lastMessage: Message })[] = [
+const mockConversations: (Match & { lastMessage: Message })[] = __DEV__ && Platform.OS !== 'web' ? [
   {
     id: '1',
     user: mockUsers[0],
@@ -53,7 +54,7 @@ const mockConversations: (Match & { lastMessage: Message })[] = [
       read: true,
     },
   },
-];
+] : [];
 
 export default function MessagesScreen() {
   const [searchQuery, setSearchQuery] = useState('');

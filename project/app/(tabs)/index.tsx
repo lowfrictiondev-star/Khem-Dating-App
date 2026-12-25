@@ -23,7 +23,7 @@ import { colors } from '@/theme/colors';
 const { width: screenWidth } = Dimensions.get('window');
 
 export default function DiscoverScreen() {
-  const [users, setUsers] = useState<User[]>(mockUsers);
+  const users: User[] = __DEV__ && Platform.OS !== 'web' ? mockUsers : [];
   const [currentIndex, setCurrentIndex] = useState(0);
   const [showProximityMatches, setShowProximityMatches] = useState(true);
   const position = useRef(new Animated.ValueXY()).current;
@@ -34,7 +34,7 @@ export default function DiscoverScreen() {
     isTracking,
     permissionsGranted,
     bluetoothStatus,
-    updateProximityMatches,
+    isDemoMode,
   } = useProximityMatching();
 
   const panResponder = useRef(
@@ -150,6 +150,7 @@ export default function DiscoverScreen() {
   };
 
   const getTrackingStatusText = () => {
+    if (isDemoMode) return 'Sample scenarios (not live tracking)';
     if (!permissionsGranted) return 'Permissions Required';
     if (Platform.OS === 'web') return 'Web Mode (GPS Only)';
     if (bluetoothStatus.isScanning && bluetoothStatus.isAdvertising) {
@@ -205,7 +206,7 @@ export default function DiscoverScreen() {
           <View style={styles.header}>
             <View style={styles.headerLeft}>
               <Zap size={24} color="white" />
-              <Text style={styles.title}>Khem Smart Matches</Text>
+              <Text style={styles.title}>{isDemoMode ? 'Sample Smart Matches' : 'Khem Smart Matches'}</Text>
             </View>
             <TouchableOpacity 
               style={styles.toggleButton}
@@ -337,7 +338,9 @@ export default function DiscoverScreen() {
         {!permissionsGranted && (
           <View style={styles.permissionBanner}>
             <Text style={styles.permissionText}>
-              Enable location{Platform.OS !== 'web' ? ' and Bluetooth' : ''} for Khem's smart proximity matching
+              {isDemoMode
+                ? 'These sample matches demonstrate the experience; live proximity matching is not enabled yet.'
+                : 'Live proximity matching is not enabled on this build.'}
             </Text>
           </View>
         )}

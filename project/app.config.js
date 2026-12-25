@@ -45,10 +45,10 @@ module.exports = {
         "BLUETOOTH_ADMIN",
         "BLUETOOTH_CONNECT",
         "BLUETOOTH_SCAN",
-        "BLUETOOTH_ADVERTISE",
+        "FOREGROUND_SERVICE",
+        "FOREGROUND_SERVICE_LOCATION",
+        "POST_NOTIFICATIONS",
         "CAMERA",
-        "READ_EXTERNAL_STORAGE",
-        "WRITE_EXTERNAL_STORAGE"
       ]
     },
     web: {
@@ -65,16 +65,23 @@ module.exports = {
       ],
       "expo-font",
       "expo-web-browser",
-      "expo-location",
+      [
+        "expo-location",
+        {
+          isAndroidBackgroundLocationEnabled: true,
+          isAndroidForegroundServiceEnabled: true
+        }
+      ],
       "expo-camera",
       "expo-image-picker",
+      "expo-secure-store",
       "expo-notifications",
       [
         "react-native-ble-plx",
         {
           isBackgroundEnabled: true,
-          modes: ["peripheral", "central"],
-          bluetoothAlwaysPermission: "Khem uses Bluetooth to detect when you're near other users for smart proximity matching."
+          modes: ["central"],
+          bluetoothAlwaysPermission: "Khem uses Bluetooth to support proximity features when enabled."
         }
       ]
     ],

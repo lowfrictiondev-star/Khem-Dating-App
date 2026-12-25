@@ -13,10 +13,18 @@ export interface MatchWithProfile extends Match {
 }
 
 class MatchingService {
+  private get client() {
+    if (!supabase) {
+      throw new Error('Supabase is not configured');
+    }
+
+    return supabase;
+  }
+
   async likeProfile(fromProfileId: string, toProfileId: string): Promise<{ match: Match | null; error: Error | null }> {
     try {
       // Create the interaction
-      const { error: interactionError } = await supabase
+      const { error: interactionError } = await this.client
         .from('user_interactions')
         .insert({
           from_profile_id: fromProfileId,
@@ -29,10 +37,11 @@ class MatchingService {
       }
 
       // Check if a match was created (the trigger handles this)
-      const { data: match, error: matchError } = await supabase
+      const [profile1Id, profile2Id] = [fromProfileId, toProfileId].sort();
+      const { data: match, error: matchError } = await this.client
         .from('matches')
         .select('*')
-        .or(`and(profile1_id.eq.${Math.min(fromProfileId, toProfileId)},profile2_id.eq.${Math.max(fromProfileId, toProfileId)})`)
+        .or(`and(profile1_id.eq.${profile1Id},profile2_id.eq.${profile2Id})`)
         .single();
 
       if (matchError && matchError.code !== 'PGRST116') { // PGRST116 = no rows returned
@@ -48,7 +57,7 @@ class MatchingService {
   async superLikeProfile(fromProfileId: string, toProfileId: string): Promise<{ match: Match | null; error: Error | null }> {
     try {
       // Create the interaction
-      const { error: interactionError } = await supabase
+      const { error: interactionError } = await this.client
         .from('user_interactions')
         .insert({
           from_profile_id: fromProfileId,
@@ -61,10 +70,11 @@ class MatchingService {
       }
 
       // Check if a match was created
-      const { data: match, error: matchError } = await supabase
+      const [profile1Id, profile2Id] = [fromProfileId, toProfileId].sort();
+      const { data: match, error: matchError } = await this.client
         .from('matches')
         .select('*')
-        .or(`and(profile1_id.eq.${Math.min(fromProfileId, toProfileId)},profile2_id.eq.${Math.max(fromProfileId, toProfileId)})`)
+        .or(`and(profile1_id.eq.${profile1Id},profile2_id.eq.${profile2Id})`)
         .single();
 
       if (matchError && matchError.code !== 'PGRST116') {
@@ -79,7 +89,7 @@ class MatchingService {
 
   async passProfile(fromProfileId: string, toProfileId: string): Promise<{ error: Error | null }> {
     try {
-      const { error } = await supabase
+      const { error } = await this.client
         .from('user_interactions')
         .insert({
           from_profile_id: fromProfileId,
@@ -95,7 +105,7 @@ class MatchingService {
 
   async getMatches(profileId: string): Promise<{ matches: MatchWithProfile[]; error: Error | null }> {
     try {
-      const { data: matches, error } = await supabase
+      const { data: matches, error } = await this.client
         .from('matches')
         .select(`
           *,
@@ -144,7 +154,7 @@ class MatchingService {
 
   async unmatch(matchId: string): Promise<{ error: Error | null }> {
     try {
-      const { error } = await supabase
+      const { error } = await this.client
         .from('matches')
         .update({ is_active: false })
         .eq('id', matchId);
@@ -161,7 +171,7 @@ class MatchingService {
     encounter: Omit<ProximityEncounter, 'id' | 'profile1_id' | 'profile2_id' | 'created_at'>
   ): Promise<{ encounter: ProximityEncounter | null; error: Error | null }> {
     try {
-      const { data, error } = await supabase
+      const { data, error } = await this.client
         .from('proximity_encounters')
         .insert({
           profile1_id: profile1Id,
@@ -195,7 +205,7 @@ class MatchingService {
         return { matches: [], error: null };
       }
 
-      const { data: profiles, error: profilesError } = await supabase
+      const { data: profiles, error: profilesError } = await this.client
         .from('profiles')
         .select(`
           *,
@@ -246,7 +256,7 @@ class MatchingService {
 
   async getLikesReceived(profileId: string): Promise<{ likes: UserInteraction[]; error: Error | null }> {
     try {
-      const { data: likes, error } = await supabase
+      const { data: likes, error } = await this.client
         .from('user_interactions')
         .select(`
           *,
@@ -274,7 +284,7 @@ class MatchingService {
 
   async getInteractionHistory(profileId: string): Promise<{ interactions: UserInteraction[]; error: Error | null }> {
     try {
-      const { data: interactions, error } = await supabase
+      const { data: interactions, error } = await this.client
         .from('user_interactions')
         .select('*')
         .eq('from_profile_id', profileId)

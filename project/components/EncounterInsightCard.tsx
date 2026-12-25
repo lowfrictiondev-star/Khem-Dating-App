@@ -7,7 +7,7 @@ import {
   Dimensions,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
-import { MapPin, Clock, Zap, Calendar, Bluetooth, Wifi, Radar } from 'lucide-react-native';
+import { MapPin, Clock, Zap, Bluetooth, Wifi, Radar } from 'lucide-react-native';
 import { ProximityScore } from '@/services/ProximityService';
 import { User } from '@/types/User';
 
@@ -29,36 +29,42 @@ export function EncounterInsightCard({ score, user }: EncounterInsightCardProps)
     const now = new Date();
     const diffInHours = Math.floor((now.getTime() - date.getTime()) / (1000 * 60 * 60));
     
-    if (diffInHours < 1) return 'Just now';
-    if (diffInHours < 24) return `${diffInHours}h ago`;
-    const diffInDays = Math.floor(diffInHours / 24);
-    if (diffInDays < 7) return `${diffInDays}d ago`;
-    const diffInWeeks = Math.floor(diffInDays / 7);
-    return `${diffInWeeks}w ago`;
-  };
-
-  const formatDate = (date: Date) => {
-    return date.toLocaleDateString('en-US', {
-      month: 'short',
-      day: 'numeric',
-      hour: 'numeric',
-      minute: '2-digit',
-    });
+    if (diffInHours < 24) return 'Recently';
+    if (diffInHours < 24 * 7) return 'This week';
+    return 'Earlier';
   };
 
   const getVenueInfo = () => {
     if (score.lastVenue) {
       return {
-        name: score.lastVenue.name,
-        location: `${score.lastVenue.city}, ${score.lastVenue.state}`,
-        category: score.lastVenue.category,
+        name: 'Shared public-place activity',
+        location: 'Specific place details are hidden before a mutual connection',
+        category: 'Public venue',
       };
     }
     return {
-      name: 'Unknown Location',
-      location: 'Location data unavailable',
-      category: 'General',
+      name: 'Possible shared public-place activity',
+      location: 'Specific place details are hidden before a mutual connection',
+      category: 'Public venue',
     };
+  };
+
+  const getEncounterFrequency = () => {
+    if (score.totalEncounters >= 4) return 'Several';
+    if (score.totalEncounters >= 2) return 'A few';
+    return 'Once';
+  };
+
+  const getProximityBand = () => {
+    if (score.proximityScore >= 75) return 'Close';
+    if (score.proximityScore >= 45) return 'Nearby';
+    return 'In the area';
+  };
+
+  const getDurationBand = () => {
+    if (score.lastEncounterDuration >= 600) return 'Longer';
+    if (score.lastEncounterDuration >= 180) return 'A few minutes';
+    return 'Brief';
   };
 
   const venue = getVenueInfo();
@@ -157,18 +163,18 @@ export function EncounterInsightCard({ score, user }: EncounterInsightCardProps)
       <View style={styles.statsSection}>
         <View style={styles.statRow}>
           <View style={styles.statItem}>
-            <Text style={styles.statNumber}>{score.totalEncounters}</Text>
-            <Text style={styles.statLabel}>Total Encounters</Text>
+            <Text style={styles.statNumber}>{getEncounterFrequency()}</Text>
+            <Text style={styles.statLabel}>Shared times</Text>
           </View>
           
           <View style={styles.statItem}>
-            <Text style={styles.statNumber}>{Math.round(score.averageDistance)}m</Text>
-            <Text style={styles.statLabel}>Avg Distance</Text>
+            <Text style={styles.statNumber}>{getProximityBand()}</Text>
+            <Text style={styles.statLabel}>Estimated proximity</Text>
           </View>
           
           <View style={styles.statItem}>
-            <Text style={styles.statNumber}>{Math.round(score.totalDuration / 60)}min</Text>
-            <Text style={styles.statLabel}>Total Time</Text>
+            <Text style={styles.statNumber}>{getDurationBand()}</Text>
+            <Text style={styles.statLabel}>Time nearby</Text>
           </View>
         </View>
       </View>
@@ -177,10 +183,9 @@ export function EncounterInsightCard({ score, user }: EncounterInsightCardProps)
       <View style={styles.lastEncounterSection}>
         <View style={styles.lastEncounterHeader}>
           <Clock size={16} color="#666" />
-          <Text style={styles.lastEncounterTitle}>Last Encounter</Text>
+          <Text style={styles.lastEncounterTitle}>Most recent activity</Text>
         </View>
-        <Text style={styles.lastEncounterTime}>{formatDate(score.lastEncounter)}</Text>
-        <Text style={styles.lastEncounterAgo}>{formatTimeAgo(score.lastEncounter)}</Text>
+          <Text style={styles.lastEncounterTime}>{formatTimeAgo(score.lastEncounter)}</Text>
       </View>
 
       {/* Score Breakdown */}

@@ -32,6 +32,10 @@ export function ProximityMatchCard({ match, onPress }: ProximityMatchCardProps) 
   };
 
   const getMethodIcon = () => {
+    if (match.isDemo) {
+      return <Zap size={12} color="white" />;
+    }
+
     switch (match.encounterMethod) {
       case 'bluetooth':
         return <Bluetooth size={12} color="white" />;
@@ -43,6 +47,10 @@ export function ProximityMatchCard({ match, onPress }: ProximityMatchCardProps) 
   };
 
   const getMethodLabel = () => {
+    if (match.isDemo) {
+      return 'SAMPLE';
+    }
+
     switch (match.encounterMethod) {
       case 'bluetooth':
         return 'BLE';
@@ -64,12 +72,22 @@ export function ProximityMatchCard({ match, onPress }: ProximityMatchCardProps) 
     }
   };
 
-  const formatVenueInfo = () => {
-    if (match.proximityScore.lastVenue) {
-      const venue = match.proximityScore.lastVenue;
-      return `${venue.name} • ${venue.city}, ${venue.state}`;
-    }
-    return match.location;
+  const getVisitFrequency = () => {
+    if (match.proximityScore.totalEncounters >= 4) return 'Several';
+    if (match.proximityScore.totalEncounters >= 2) return 'A few';
+    return 'Once';
+  };
+
+  const getProximityBand = () => {
+    if (match.proximityScore.proximityScore >= 75) return 'Close';
+    if (match.proximityScore.proximityScore >= 45) return 'Nearby';
+    return 'In the area';
+  };
+
+  const getDurationBand = () => {
+    if (match.proximityScore.lastEncounterDuration >= 600) return 'Longer';
+    if (match.proximityScore.lastEncounterDuration >= 180) return 'A few minutes';
+    return 'Brief';
   };
 
   return (
@@ -107,13 +125,13 @@ export function ProximityMatchCard({ match, onPress }: ProximityMatchCardProps) 
         
         <View style={styles.locationRow}>
           <MapPin size={14} color="white" />
-          <Text style={styles.location} numberOfLines={1}>{formatVenueInfo()}</Text>
+          <Text style={styles.location} numberOfLines={1}>Possible shared public-place activity</Text>
         </View>
 
         {match.proximityScore.lastVenue && (
           <View style={styles.venueContainer}>
             <View style={styles.venueBadge}>
-              <Text style={styles.venueCategory}>{match.proximityScore.lastVenue.category}</Text>
+              <Text style={styles.venueCategory}>Public place</Text>
             </View>
           </View>
         )}
@@ -126,40 +144,24 @@ export function ProximityMatchCard({ match, onPress }: ProximityMatchCardProps) 
 
         <View style={styles.statsRow}>
           <View style={styles.statItem}>
-            <Text style={styles.statNumber}>{match.proximityScore.totalEncounters}</Text>
-            <Text style={styles.statLabel}>encounters</Text>
+            <Text style={styles.statNumber}>{getVisitFrequency()}</Text>
+            <Text style={styles.statLabel}>shared times</Text>
           </View>
           
           <View style={styles.statItem}>
-            <Text style={styles.statNumber}>{Math.round(match.proximityScore.averageDistance)}m</Text>
-            <Text style={styles.statLabel}>avg distance</Text>
+            <Text style={styles.statNumber}>{getProximityBand()}</Text>
+            <Text style={styles.statLabel}>estimated proximity</Text>
           </View>
           
           <View style={styles.statItem}>
             <Clock size={12} color="rgba(255,255,255,0.8)" />
-            <Text style={styles.statLabel}>
-              {Math.round((Date.now() - match.proximityScore.lastEncounter.getTime()) / (1000 * 60 * 60))}h ago
-            </Text>
+            <Text style={styles.statLabel}>{getDurationBand()} nearby</Text>
           </View>
         </View>
 
-        {/* Method-specific scores */}
-        {match.encounterMethod !== 'gps' && match.proximityScore.bluetoothScore && (
-          <View style={styles.methodScores}>
-            {match.proximityScore.bluetoothScore > 0 && (
-              <View style={styles.methodScore}>
-                <Bluetooth size={10} color="rgba(255,255,255,0.8)" />
-                <Text style={styles.methodScoreText}>BLE: {Math.round(match.proximityScore.bluetoothScore)}</Text>
-              </View>
-            )}
-            {match.proximityScore.gpsScore && match.proximityScore.gpsScore > 0 && (
-              <View style={styles.methodScore}>
-                <Wifi size={10} color="rgba(255,255,255,0.8)" />
-                <Text style={styles.methodScoreText}>GPS: {Math.round(match.proximityScore.gpsScore)}</Text>
-              </View>
-            )}
-          </View>
-        )}
+        <Text style={styles.disclosureText}>
+          Exact place and encounter details stay hidden until you both choose to connect.
+        </Text>
 
         <View style={styles.scoreContainer}>
           <Text style={[styles.scoreLabel, { color: getScoreColor(match.proximityScore.score) }]}>
@@ -296,6 +298,13 @@ const styles = StyleSheet.create({
     color: 'white',
     fontSize: 12,
     fontFamily: 'Inter-SemiBold',
+  },
+  disclosureText: {
+    color: 'rgba(255,255,255,0.8)',
+    fontSize: 11,
+    fontFamily: 'Inter-Regular',
+    textAlign: 'center',
+    marginBottom: 8,
   },
   statsRow: {
     flexDirection: 'row',

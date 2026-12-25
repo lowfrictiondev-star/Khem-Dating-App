@@ -22,6 +22,7 @@ import { accountService } from '@/services/AccountService';
 import { notificationService } from '@/services/NotificationService';
 import { profileService } from '@/services/ProfileService';
 import { datingPreferencesService } from '@/services/DatingPreferencesService';
+import { proximityService } from '@/services/ProximityService';
 import { useAuth } from '@/hooks/useAuth';
 import { PrivacySettings, NotificationSettings } from '@/types/User';
 import { DatingPreferences } from '@/types/DatingPreferences';
@@ -64,21 +65,7 @@ export default function ProfileScreen() {
     interests: [] as string[],
   });
 
-  useEffect(() => {
-    loadUserProfile();
-    initializeServices();
-    loadDatingPreferences();
-  }, [user?.id]);
-
-  useFocusEffect(
-    useCallback(() => {
-      if (user?.id) {
-        loadUserProfile();
-      }
-    }, [user?.id])
-  );
-
-  const loadUserProfile = async () => {
+  const loadUserProfile = useCallback(async () => {
     if (!user?.id) return;
 
     try {
@@ -115,9 +102,9 @@ export default function ProfileScreen() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [user?.id]);
 
-  const loadDatingPreferences = async () => {
+  const loadDatingPreferences = useCallback(async () => {
     if (!user?.id) return;
 
     try {
@@ -130,18 +117,45 @@ export default function ProfileScreen() {
     } catch (error) {
       console.error('Load dating preferences error:', error);
     }
-  };
+  }, [user?.id]);
+
+  const loadPrivacySettings = useCallback(async () => {
+    if (!user?.id) return;
+
+    try {
+      const settings = await privacyService.loadUserPrivacySettings(user.id);
+      setPrivacySettings(settings);
+      proximityService.setUserPrivacySettings(settings);
+    } catch (error) {
+      console.error('Failed to load privacy settings:', error);
+      Alert.alert('Privacy Settings', 'Your saved privacy settings could not be loaded.');
+    }
+  }, [user?.id]);
+
+  const initializeServices = useCallback(async () => {
+    await notificationService.initialize();
+  }, []);
+
+  useEffect(() => {
+    loadUserProfile();
+    loadPrivacySettings();
+    initializeServices();
+    loadDatingPreferences();
+  }, [loadDatingPreferences, loadPrivacySettings, loadUserProfile, initializeServices]);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (user?.id) {
+        loadUserProfile();
+      }
+    }, [loadUserProfile, user?.id])
+  );
 
   const handleRefresh = async () => {
     setRefreshing(true);
     await loadUserProfile();
     await loadDatingPreferences();
     setRefreshing(false);
-  };
-
-  const initializeServices = async () => {
-    // Initialize services
-    await notificationService.initialize();
   };
 
   const handleEditProfile = () => {
@@ -223,9 +237,20 @@ export default function ProfileScreen() {
     );
   };
 
-  const handlePrivacySettingsSave = (settings: PrivacySettings) => {
-    setPrivacySettings(settings);
-    // In a real app, you would save these to your backend
+  const handlePrivacySettingsSave = async (settings: PrivacySettings) => {
+    if (!user?.id) {
+      Alert.alert('Privacy Settings', 'Sign in before saving privacy settings.');
+      return;
+    }
+
+    try {
+      await privacyService.saveUserPrivacySettings(user.id, settings);
+      setPrivacySettings(settings);
+      proximityService.setUserPrivacySettings(settings);
+    } catch (error) {
+      console.error('Failed to save privacy settings:', error);
+      Alert.alert('Privacy Settings', 'Your privacy settings could not be saved.');
+    }
   };
 
   const handleNotificationSettingsSave = (settings: NotificationSettings) => {

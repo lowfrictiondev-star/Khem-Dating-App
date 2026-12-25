@@ -12,7 +12,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { X, MapPin, Chrome as Home, Briefcase, Plus, Trash2, Shield } from 'lucide-react-native';
-import { PrivacySettings, PrivateZone } from '@/types/User';
+import { PrivacySettings } from '@/types/User';
 import { privacyService } from '@/services/PrivacyService';
 import * as Location from 'expo-location';
 import { colors } from '@/theme/colors';
@@ -33,6 +33,8 @@ export function PrivacySettingsModal({
   const [settings, setSettings] = useState<PrivacySettings>(privacySettings);
   const [showAddZone, setShowAddZone] = useState(false);
   const [newZoneName, setNewZoneName] = useState('');
+  const [newZoneAddress, setNewZoneAddress] = useState('');
+  const [newZoneRadius, setNewZoneRadius] = useState('150');
   const [newZoneType, setNewZoneType] = useState<'home' | 'work' | 'custom'>('home');
 
   useEffect(() => {
@@ -44,14 +46,29 @@ export function PrivacySettingsModal({
     onClose();
   };
 
-  const addCurrentLocationAsPrivateZone = async () => {
+  const addPrivateZone = async () => {
     try {
-      const location = await Location.getCurrentPositionAsync({});
+      const radius = Number(newZoneRadius);
+      if (!Number.isFinite(radius) || radius < 50 || radius > 1000) {
+        Alert.alert('Invalid Radius', 'Choose a radius between 50 and 1,000 meters.');
+        return;
+      }
+
+      const address = newZoneAddress.trim();
+      const coordinates = address
+        ? await Location.geocodeAsync(address)
+        : [await Location.getCurrentPositionAsync({}).then(location => location.coords)];
+
+      if (coordinates.length === 0) {
+        Alert.alert('Address Not Found', 'Check the address and try again.');
+        return;
+      }
+
       const newZone = privacyService.createPrivateZone(
-        newZoneName || `${newZoneType.charAt(0).toUpperCase() + newZoneType.slice(1)} Location`,
-        location.coords.latitude,
-        location.coords.longitude,
-        100, // 100 meter radius
+        newZoneName || `${newZoneType.charAt(0).toUpperCase() + newZoneType.slice(1)} Zone`,
+        coordinates[0].latitude,
+        coordinates[0].longitude,
+        radius,
         newZoneType
       );
 
@@ -61,9 +78,11 @@ export function PrivacySettingsModal({
       }));
 
       setNewZoneName('');
+      setNewZoneAddress('');
+      setNewZoneRadius('150');
       setShowAddZone(false);
-    } catch (error) {
-      Alert.alert('Error', 'Could not get your current location. Please check location permissions.');
+    } catch {
+      Alert.alert('Error', 'Could not resolve this address or location. Check the address and location permissions.');
     }
   };
 
@@ -103,7 +122,7 @@ export function PrivacySettingsModal({
               <Text style={styles.sectionTitle}>Venue-Only Matching</Text>
             </View>
             <Text style={styles.sectionDescription}>
-              Only show matches when you're at public venues like cafes, gyms, or parks
+              Only show matches when you are at public venues like cafes, gyms, or parks
             </Text>
             <View style={styles.settingRow}>
               <Text style={styles.settingLabel}>Enable venue-only matching</Text>
@@ -125,7 +144,7 @@ export function PrivacySettingsModal({
               <Text style={styles.sectionTitle}>Private Zones</Text>
             </View>
             <Text style={styles.sectionDescription}>
-              Mark areas where you never want to generate matches (like home or work)
+              Encounters inside these areas are excluded from matching and encounter details.
             </Text>
 
             {settings.privateZones.map((zone) => (
@@ -156,9 +175,23 @@ export function PrivacySettingsModal({
               <View style={styles.addZoneForm}>
                 <TextInput
                   style={styles.zoneNameInput}
-                  placeholder="Zone name (optional)"
+                  placeholder="Private zone label (optional)"
                   value={newZoneName}
                   onChangeText={setNewZoneName}
+                />
+                <TextInput
+                  style={styles.zoneNameInput}
+                  placeholder="Address (or leave blank for current location)"
+                  value={newZoneAddress}
+                  onChangeText={setNewZoneAddress}
+                  autoCapitalize="words"
+                />
+                <TextInput
+                  style={styles.zoneNameInput}
+                  placeholder="Radius in meters (50–1,000)"
+                  value={newZoneRadius}
+                  onChangeText={setNewZoneRadius}
+                  keyboardType="number-pad"
                 />
                 
                 <View style={styles.zoneTypeSelector}>
@@ -187,12 +220,13 @@ export function PrivacySettingsModal({
                     onPress={() => {
                       setShowAddZone(false);
                       setNewZoneName('');
+                      setNewZoneAddress('');
                     }}>
                     <Text style={styles.cancelButtonText}>Cancel</Text>
                   </TouchableOpacity>
                   <TouchableOpacity
                     style={styles.addButton}
-                    onPress={addCurrentLocationAsPrivateZone}>
+                    onPress={addPrivateZone}>
                     <Text style={styles.addButtonText}>Add Current Location</Text>
                   </TouchableOpacity>
                 </View>

@@ -1,17 +1,21 @@
 import { useState, useEffect, useCallback } from 'react';
 import { Platform } from 'react-native';
 import { proximityService, ProximityScore } from '@/services/ProximityService';
-import { bluetoothService } from '@/services/BluetoothService';
+import { privacyService } from '@/services/PrivacyService';
 import { User } from '@/types/User';
 import { mockUsers } from '@/data/mockUsers';
+import { useAuth } from '@/hooks/useAuth';
 
 export interface ProximityMatch extends User {
   proximityScore: ProximityScore;
   matchReason: string;
   encounterMethod: 'gps' | 'bluetooth' | 'both';
+  isDemo: boolean;
 }
 
 export function useProximityMatching() {
+  const { user } = useAuth();
+  const isDemoMode = __DEV__ && Platform.OS !== 'web';
   const [proximityMatches, setProximityMatches] = useState<ProximityMatch[]>([]);
   const [isTracking, setIsTracking] = useState(false);
   const [permissionsGranted, setPermissionsGranted] = useState(false);
@@ -22,12 +26,18 @@ export function useProximityMatching() {
   });
 
   const initializeProximityTracking = useCallback(async () => {
+    if (!user?.id) {
+      return;
+    }
+
     try {
+      const settings = await privacyService.loadUserPrivacySettings(user.id);
+      proximityService.setUserPrivacySettings(settings);
       const initialized = await proximityService.initialize();
       setPermissionsGranted(initialized);
       
       if (initialized) {
-        await proximityService.startProximityTracking('current-user-id');
+        await proximityService.startProximityTracking(user.id);
         setIsTracking(true);
         
         // Update Bluetooth status
@@ -39,7 +49,7 @@ export function useProximityMatching() {
     } catch (error) {
       console.error('Failed to initialize proximity tracking:', error);
     }
-  }, []);
+  }, [user?.id]);
 
   const updateProximityMatches = useCallback(() => {
     const scores = proximityService.calculateProximityScores();
@@ -62,42 +72,18 @@ export function useProximityMatching() {
           encounterMethod = 'gps';
         }
 
-        // Generate match reason based on encounter method and data
-        if (score.lastVenue) {
-          const venue = score.lastVenue;
-          if (encounterMethod === 'bluetooth') {
-            matchReason = `Strong Bluetooth signal detected at ${venue.name} - you were very close!`;
-          } else if (encounterMethod === 'both') {
-            matchReason = `Multiple encounters at ${venue.name} via GPS and Bluetooth`;
-          } else if (score.totalEncounters >= 5) {
-            matchReason = `You've both been to ${venue.name} ${score.totalEncounters} times`;
-          } else if (score.averageDistance < 50) {
-            matchReason = `You were very close at ${venue.name} (${Math.round(score.averageDistance)}m away)`;
-          } else {
-            matchReason = `You both love ${venue.category.toLowerCase()} - met at ${venue.name}`;
-          }
-        } else {
-          // Fallback to original logic
-          if (encounterMethod === 'bluetooth') {
-            matchReason = `Strong Bluetooth connection detected - you were very close recently`;
-          } else if (encounterMethod === 'both') {
-            matchReason = `Multiple proximity encounters via GPS and Bluetooth`;
-          } else if (score.totalEncounters >= 5) {
-            matchReason = `You've crossed paths ${score.totalEncounters} times`;
-          } else if (score.averageDistance < 50) {
-            matchReason = `You were very close recently (${Math.round(score.averageDistance)}m away)`;
-          } else if (score.recencyScore > 80) {
-            matchReason = 'You were in the same area recently';
-          } else {
-            matchReason = 'You frequent similar places';
-          }
-        }
+        matchReason = score.sharedLocationCount > 1
+          ? 'You may share routines at public places'
+          : score.recencyScore > 60
+            ? 'You may have crossed paths recently'
+            : 'You have some public-place activity in common';
 
         return {
           ...user,
           proximityScore: score,
           matchReason,
           encounterMethod,
+          isDemo: isDemoMode,
         };
       })
       .filter(Boolean) as ProximityMatch[];
@@ -109,7 +95,7 @@ export function useProximityMatching() {
       const status = proximityService.getBluetoothStatus();
       setBluetoothStatus(status);
     }
-  }, []);
+  }, [isDemoMode]);
 
   const stopProximityTracking = useCallback(async () => {
     await proximityService.stopProximityTracking();
@@ -122,16 +108,33 @@ export function useProximityMatching() {
   }, []);
 
   useEffect(() => {
-    initializeProximityTracking();
+    let isMounted = true;
+
+    const loadMatches = async () => {
+      if (user?.id) {
+        const settings = await privacyService.loadUserPrivacySettings(user.id);
+        if (!isMounted) return;
+        proximityService.setUserPrivacySettings(settings);
+      }
+
+      if (isDemoMode) {
+        proximityService.generateTestEncounters();
+      }
+      updateProximityMatches();
+    };
+
+    loadMatches().catch(error => {
+      console.error('Failed to load proximity match data:', error);
+    });
 
     // Update matches every 2 minutes
     const interval = setInterval(updateProximityMatches, 120000);
 
     return () => {
+      isMounted = false;
       clearInterval(interval);
-      stopProximityTracking();
     };
-  }, [initializeProximityTracking, updateProximityMatches, stopProximityTracking]);
+  }, [isDemoMode, user?.id, updateProximityMatches]);
 
   // Initial update after 10 seconds to allow some data collection
   useEffect(() => {
@@ -158,6 +161,7 @@ export function useProximityMatching() {
     isTracking,
     permissionsGranted,
     bluetoothStatus,
+    isDemoMode,
     updateProximityMatches,
     initializeProximityTracking,
     stopProximityTracking,

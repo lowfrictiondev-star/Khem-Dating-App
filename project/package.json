@@ -4,8 +4,12 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
-    "dev": "EXPO_NO_TELEMETRY=1 expo start --ios",
-    "start": "expo start --ios",
+    "dev": "expo start --android",
+    "start": "expo start --android",
+    "dev:web": "expo start --web",
+    "build:android:development": "eas build --platform android --profile development",
+    "build:android:preview": "eas build --platform android --profile preview",
+    "build:android:production": "eas build --platform android --profile production",
     "build:ios": "expo export --platform ios",
     "build:web": "expo export --platform web",
     "lint": "expo lint",
@@ -50,7 +54,8 @@
     "react-native-svg": "15.11.2",
     "react-native-url-polyfill": "^2.0.0",
     "react-native-web": "^0.20.0",
-    "react-native-webview": "13.13.5"
+    "react-native-webview": "13.13.5",
+    "expo-secure-store": "~14.2.4"
   },
   "devDependencies": {
     "@babel/core": "^7.25.2",

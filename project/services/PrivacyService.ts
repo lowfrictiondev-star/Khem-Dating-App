@@ -1,4 +1,6 @@
 import * as Location from 'expo-location';
+import * as SecureStore from 'expo-secure-store';
+import { Platform } from 'react-native';
 import { PrivateZone, PrivacySettings } from '@/types/User';
 
 export interface VenueValidation {
@@ -17,7 +19,73 @@ class PrivacyService {
   };
 
   getDefaultPrivacySettings(): PrivacySettings {
-    return { ...this.defaultPrivacySettings };
+    return {
+      ...this.defaultPrivacySettings,
+      privateZones: [],
+    };
+  }
+
+  async loadUserPrivacySettings(profileId: string): Promise<PrivacySettings> {
+    if (Platform.OS === 'web') {
+      return this.getDefaultPrivacySettings();
+    }
+
+    const storedSettings = await SecureStore.getItemAsync(this.getStorageKey(profileId));
+    if (!storedSettings) {
+      return this.getDefaultPrivacySettings();
+    }
+
+    const parsed: unknown = JSON.parse(storedSettings);
+    if (!this.isPrivacySettings(parsed)) {
+      throw new Error('Stored privacy settings have an invalid format');
+    }
+
+    return parsed;
+  }
+
+  async saveUserPrivacySettings(profileId: string, settings: PrivacySettings): Promise<void> {
+    if (Platform.OS === 'web') {
+      throw new Error('Secure privacy settings storage is unavailable on web');
+    }
+
+    await SecureStore.setItemAsync(this.getStorageKey(profileId), JSON.stringify(settings));
+    this.setActivePrivacySettings(settings);
+  }
+
+  setActivePrivacySettings(settings: PrivacySettings): void {
+    this.activePrivacySettings = settings;
+  }
+
+  getActivePrivacySettings(): PrivacySettings {
+    return this.activePrivacySettings;
+  }
+
+  private activePrivacySettings: PrivacySettings = this.getDefaultPrivacySettings();
+
+  private getStorageKey(profileId: string): string {
+    return `khem-privacy:${profileId}`;
+  }
+
+  private isPrivacySettings(value: unknown): value is PrivacySettings {
+    if (!value || typeof value !== 'object') {
+      return false;
+    }
+
+    const settings = value as Partial<PrivacySettings>;
+    return typeof settings.venueOnlyMatching === 'boolean' &&
+      Array.isArray(settings.privateZones) &&
+      typeof settings.showInstagram === 'boolean' &&
+      typeof settings.allowNotifications === 'boolean' &&
+      settings.privateZones.every(zone =>
+        !!zone &&
+        typeof zone === 'object' &&
+        typeof zone.id === 'string' &&
+        typeof zone.name === 'string' &&
+        typeof zone.latitude === 'number' &&
+        typeof zone.longitude === 'number' &&
+        typeof zone.radius === 'number' &&
+        (zone.type === 'home' || zone.type === 'work' || zone.type === 'custom')
+      );
   }
 
   async validateVenue(latitude: number, longitude: number): Promise<VenueValidation> {

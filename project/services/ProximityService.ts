@@ -1,7 +1,7 @@
 import * as Location from 'expo-location';
 import { Platform } from 'react-native';
 import { privacyService } from './PrivacyService';
-import { bluetoothService, BluetoothEncounter } from './BluetoothService';
+import { bluetoothService } from './BluetoothService';
 import { PrivacySettings } from '@/types/User';
 
 export interface VenueInfo {
@@ -16,6 +16,7 @@ export interface VenueInfo {
 
 export interface ProximityEncounter {
   userId: string;
+  source?: 'demo' | 'live';
   timestamp: Date;
   location: {
     latitude: number;
@@ -37,40 +38,51 @@ export interface ProximityScore {
   userId: string;
   totalEncounters: number;
   totalDuration: number;
+  lastEncounterDuration: number;
   averageDistance: number;
   lastEncounter: Date;
   score: number;
   frequencyScore: number;
   proximityScore: number;
+  durationScore: number;
   recencyScore: number;
+  sharedLocationScore: number;
+  sharedLocationCount: number;
+  sharedLocations: SharedLocationEvidence[];
+  compatibilityScore: number;
   lastVenue?: VenueInfo;
   bluetoothScore?: number;
   gpsScore?: number;
   combinedScore?: number;
 }
 
+export interface SharedLocationEvidence {
+  venueId: string;
+  visitCount: number;
+  venue: VenueInfo;
+}
+
 class ProximityService {
   private encounters: Map<string, ProximityEncounter[]> = new Map();
+  private sharedLocationEvidence: Map<string, SharedLocationEvidence[]> = new Map();
+  private compatibilityScores: Map<string, number> = new Map();
   private currentLocation: Location.LocationObject | null = null;
   private locationSubscription: Location.LocationSubscription | null = null;
   private isTracking = false;
   private venueCache: Map<string, VenueInfo> = new Map();
   private userPrivacySettings: PrivacySettings = privacyService.getDefaultPrivacySettings();
-  private bluetoothScanInterval: NodeJS.Timeout | null = null;
-
-  constructor() {
-    // Platform-agnostic constructor
-  }
+  private bluetoothScanInterval: ReturnType<typeof setInterval> | null = null;
 
   setUserPrivacySettings(settings: PrivacySettings): void {
     this.userPrivacySettings = settings;
+    privacyService.setActivePrivacySettings(settings);
   }
 
   async initialize(): Promise<boolean> {
     try {
       if (Platform.OS === 'web') {
-        console.log('Proximity service running in web mode (GPS only)');
-        return true;
+        console.log('Proximity tracking is disabled on web');
+        return false;
       }
 
       const { status: locationStatus } = await Location.requestForegroundPermissionsAsync();
@@ -79,10 +91,10 @@ class ProximityService {
         return false;
       }
 
-      try {
-        await Location.requestBackgroundPermissionsAsync();
-      } catch (error) {
-        console.log('Background location permission not available');
+      const { status: backgroundStatus } = await Location.requestBackgroundPermissionsAsync();
+      if (backgroundStatus !== 'granted') {
+        console.warn('Background location permission not granted');
+        return false;
       }
 
       const bluetoothInitialized = await bluetoothService.initialize();
@@ -107,18 +119,7 @@ class ProximityService {
     }
 
     try {
-      if (Platform.OS === 'web') {
-        // Mock venue for web
-        const venue: VenueInfo = {
-          name: 'Demo Location',
-          category: 'Local Area',
-          address: '123 Demo St',
-          city: 'Demo City',
-          state: 'Demo State',
-        };
-        this.venueCache.set(cacheKey, venue);
-        return venue;
-      }
+      if (Platform.OS === 'web') return null;
 
       const results = await Location.reverseGeocodeAsync({
         latitude,
@@ -204,28 +205,11 @@ class ProximityService {
       await this.startBluetoothTracking(userId);
     }
     
-    setTimeout(() => {
-      this.generateDemoEncounters();
-    }, 5000);
   }
 
   private async startLocationTracking(): Promise<void> {
     try {
       if (Platform.OS === 'web') {
-        // Mock location for web
-        this.currentLocation = {
-          coords: {
-            latitude: 40.7128,
-            longitude: -74.0060,
-            altitude: null,
-            accuracy: 10,
-            altitudeAccuracy: null,
-            heading: null,
-            speed: null,
-          },
-          timestamp: Date.now(),
-        };
-        this.processLocationUpdate(this.currentLocation);
         return;
       }
 
@@ -249,7 +233,6 @@ class ProximityService {
     if (Platform.OS === 'web') return;
 
     try {
-      await bluetoothService.startAdvertising(userId);
       await bluetoothService.startScanning(userId);
       
       this.bluetoothScanInterval = setInterval(async () => {
@@ -265,52 +248,8 @@ class ProximityService {
   }
 
   private processLocationUpdate(location: Location.LocationObject): void {
-    this.simulateGPSEncounters(location);
     if (Platform.OS !== 'web') {
       this.processBluetoothEncounters(location);
-    }
-  }
-
-  private async simulateGPSEncounters(location: Location.LocationObject): Promise<void> {
-    const mockUserIds = ['1', '2', '3', '4', '5'];
-    
-    for (const userId of mockUserIds) {
-      if (Math.random() < 0.15) {
-        const encounterLat = location.coords.latitude + (Math.random() - 0.5) * 0.001;
-        const encounterLng = location.coords.longitude + (Math.random() - 0.5) * 0.001;
-        
-        const venue = await this.reverseGeocode(encounterLat, encounterLng);
-        
-        if (this.userPrivacySettings.venueOnlyMatching && venue) {
-          const venueValidation = await privacyService.validateVenue(encounterLat, encounterLng);
-          if (!venueValidation.isPublicVenue) {
-            continue;
-          }
-        }
-
-        if (privacyService.isLocationInPrivateZone(
-          encounterLat, 
-          encounterLng, 
-          this.userPrivacySettings.privateZones
-        )) {
-          continue;
-        }
-        
-        const encounter: ProximityEncounter = {
-          userId,
-          timestamp: new Date(),
-          location: {
-            latitude: encounterLat,
-            longitude: encounterLng,
-          },
-          distance: Math.random() * 100 + 10,
-          duration: Math.random() * 300 + 60,
-          method: 'gps',
-          venue,
-        };
-
-        this.addEncounter(userId, encounter);
-      }
     }
   }
 
@@ -342,7 +281,7 @@ class ProximityService {
             duration: btEncounter.duration,
             method: 'bluetooth',
             signalStrength: btEncounter.rssi,
-            venue,
+            venue: venue || undefined,
             bluetoothData: {
               rssi: btEncounter.rssi,
               deviceId: btEncounter.deviceId,
@@ -358,87 +297,65 @@ class ProximityService {
     }
   }
 
-  private async generateDemoEncounters(): Promise<void> {
-    const mockUserIds = ['1', '2', '3', '4', '5'];
+  private generateDemoEncounters(): void {
     const now = new Date();
-    
-    const demoVenues: VenueInfo[] = [
-      {
-        name: 'Central Park',
-        category: 'Outdoor & Recreation',
-        address: '5th Ave',
-        city: 'New York',
-        state: 'NY',
-      },
-      {
-        name: 'Blue Bottle Coffee',
-        category: 'Coffee Shop',
-        address: '160 Berry St',
-        city: 'Brooklyn',
-        state: 'NY',
-      },
-      {
-        name: 'Equinox Gym',
-        category: 'Fitness & Recreation',
-        address: '897 Broadway',
-        city: 'New York',
-        state: 'NY',
-      },
-      {
-        name: 'The High Line',
-        category: 'Outdoor & Recreation',
-        address: 'Gansevoort St',
-        city: 'New York',
-        state: 'NY',
-      },
-      {
-        name: 'Whole Foods Market',
-        category: 'Shopping',
-        address: '95 E Houston St',
-        city: 'New York',
-        state: 'NY',
-      },
+    const venues: VenueInfo[] = [
+      { name: 'Blue Bottle Coffee', category: 'Coffee Shop', address: '160 Berry St', city: 'Brooklyn', state: 'NY', placeId: 'demo-blue-bottle' },
+      { name: 'Equinox Gym', category: 'Fitness & Recreation', address: '897 Broadway', city: 'New York', state: 'NY', placeId: 'demo-equinox' },
+      { name: 'The High Line', category: 'Outdoor & Recreation', address: 'Gansevoort St', city: 'New York', state: 'NY', placeId: 'demo-high-line' },
     ];
-    
-    for (let userIndex = 0; userIndex < mockUserIds.length; userIndex++) {
-      const userId = mockUserIds[userIndex];
-      const encounterCount = Math.floor(Math.random() * 7) + 2;
-      
-      for (let i = 0; i < encounterCount; i++) {
-        const hoursAgo = Math.random() * 168;
-        const timestamp = new Date(now.getTime() - hoursAgo * 60 * 60 * 1000);
-        const venue = demoVenues[Math.floor(Math.random() * demoVenues.length)];
-        const method = Platform.OS !== 'web' && Math.random() > 0.5 ? 'bluetooth' : 'gps';
-        
-        const encounter: ProximityEncounter = {
-          userId,
-          timestamp,
-          location: {
-            latitude: 40.7128 + (Math.random() - 0.5) * 0.01,
-            longitude: -74.0060 + (Math.random() - 0.5) * 0.01,
-          },
-          distance: Math.random() * 150 + 5,
-          duration: Math.random() * 600 + 30,
-          method,
-          signalStrength: method === 'bluetooth' ? Math.floor(Math.random() * 40) - 80 : undefined,
-          venue,
-          bluetoothData: method === 'bluetooth' ? {
-            rssi: Math.floor(Math.random() * 40) - 80,
-            deviceId: `demo_device_${userId}_${i}`,
-            txPower: -59,
-          } : undefined,
-        };
+    const sampleEncounters = [
+      { userId: '1', daysAgo: 0.2, distance: 9, duration: 540, venueIndex: 0 },
+      { userId: '1', daysAgo: 3, distance: 14, duration: 420, venueIndex: 0 },
+      { userId: '1', daysAgo: 6, distance: 22, duration: 300, venueIndex: 1 },
+      { userId: '2', daysAgo: 0.05, distance: 48, duration: 90, venueIndex: 2 },
+      { userId: '2', daysAgo: 8, distance: 31, duration: 180, venueIndex: 1 },
+      { userId: '3', daysAgo: 18, distance: 75, duration: 60, venueIndex: 0 },
+    ];
 
-        this.addEncounter(userId, encounter);
-      }
+    this.encounters.clear();
+    this.sharedLocationEvidence.clear();
+    this.compatibilityScores.clear();
+
+    for (const sample of sampleEncounters) {
+      const venue = venues[sample.venueIndex];
+      this.addEncounter(sample.userId, {
+        userId: sample.userId,
+        source: 'demo',
+        timestamp: new Date(now.getTime() - sample.daysAgo * 24 * 60 * 60 * 1000),
+        location: { latitude: 40.7128, longitude: -74.0060 },
+        distance: sample.distance,
+        duration: sample.duration,
+        method: 'gps',
+        venue,
+      });
     }
 
-    if (Platform.OS !== 'web') {
-      bluetoothService.generateDemoBluetoothEncounters();
-    }
+    this.setSharedLocationEvidence('1', [
+      { venueId: 'demo-blue-bottle', visitCount: 3, venue: venues[0] },
+      { venueId: 'demo-equinox', visitCount: 2, venue: venues[1] },
+    ]);
+    this.setSharedLocationEvidence('2', [
+      { venueId: 'demo-equinox', visitCount: 1, venue: venues[1] },
+      { venueId: 'demo-high-line', visitCount: 1, venue: venues[2] },
+    ]);
+    this.setSharedLocationEvidence('3', [
+      { venueId: 'demo-blue-bottle', visitCount: 2, venue: venues[0] },
+    ]);
+    this.setCompatibilityScore('1', 78);
+    this.setCompatibilityScore('2', 62);
+    this.setCompatibilityScore('3', 70);
   }
 
   private addEncounter(userId: string, encounter: ProximityEncounter): void {
+    if (encounter.source !== 'demo' && privacyService.isLocationInPrivateZone(
+      encounter.location.latitude,
+      encounter.location.longitude,
+      this.userPrivacySettings.privateZones
+    )) {
+      return;
+    }
+
     const userEncounters = this.encounters.get(userId) || [];
     userEncounters.push(encounter);
     
@@ -459,9 +376,10 @@ class ProximityService {
       const totalDuration = encounters.reduce((sum, e) => sum + e.duration, 0);
       const averageDistance = encounters.reduce((sum, e) => sum + e.distance, 0) / encounters.length;
       const lastEncounter = new Date(Math.max(...encounters.map(e => e.timestamp.getTime())));
-      
-      const lastVenue = encounters
-        .sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime())[0]?.venue;
+      const latestEncounter = encounters.reduce((latest, encounter) =>
+        encounter.timestamp > latest.timestamp ? encounter : latest
+      );
+      const lastVenue = latestEncounter.venue;
       
       const gpsEncounters = encounters.filter(e => e.method === 'gps');
       const bluetoothEncounters = encounters.filter(e => e.method === 'bluetooth');
@@ -469,24 +387,36 @@ class ProximityService {
       const frequencyScore = this.calculateFrequencyScore(encounters);
       const proximityScore = this.calculateProximityScore(averageDistance);
       const recencyScore = this.calculateRecencyScore(lastEncounter);
-      
+      const durationScore = Math.min(totalDuration / (30 * 60), 1) * 100;
+      const sharedLocations = this.sharedLocationEvidence.get(userId) || [];
+      const sharedLocationScore = this.calculateSharedLocationScore(sharedLocations);
+      const compatibilityScore = this.compatibilityScores.get(userId) ?? 50;
       const gpsScore = this.calculateGPSScore(gpsEncounters);
       const bluetoothScore = this.calculateBluetoothScore(bluetoothEncounters);
-      
-      const combinedScore = (frequencyScore * 0.3) + (proximityScore * 0.3) + (recencyScore * 0.2) + (bluetoothScore * 0.2);
-      
-      const score = Math.min(combinedScore, 100);
+      const combinedScore =
+        proximityScore * 0.30 +
+        durationScore * 0.25 +
+        recencyScore * 0.10 +
+        frequencyScore * 0.15 +
+        sharedLocationScore * 0.10 +
+        compatibilityScore * 0.10;
       
       scores.push({
         userId,
         totalEncounters,
         totalDuration,
+        lastEncounterDuration: latestEncounter.duration,
         averageDistance,
         lastEncounter,
-        score,
+        score: combinedScore,
         frequencyScore,
         proximityScore,
+        durationScore,
         recencyScore,
+        sharedLocationScore,
+        sharedLocationCount: new Set(sharedLocations.map(location => location.venueId)).size,
+        sharedLocations,
+        compatibilityScore,
         lastVenue,
         bluetoothScore,
         gpsScore,
@@ -499,30 +429,40 @@ class ProximityService {
 
   private calculateFrequencyScore(encounters: ProximityEncounter[]): number {
     const now = new Date();
-    const oneWeekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-    
-    const recentEncounters = encounters.filter(e => e.timestamp >= oneWeekAgo);
-    
-    return Math.min(recentEncounters.length / 10, 1) * 100;
+    const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+    const distinctVisitDays = new Set(
+      encounters
+        .filter(encounter => encounter.timestamp >= thirtyDaysAgo)
+        .map(encounter => encounter.timestamp.toISOString().slice(0, 10))
+    );
+
+    return Math.min(distinctVisitDays.size / 4, 1) * 100;
   }
 
   private calculateProximityScore(averageDistance: number): number {
-    if (averageDistance <= 20) return 100;
-    if (averageDistance <= 50) return 80;
-    if (averageDistance <= 100) return 60;
-    if (averageDistance <= 200) return 40;
-    return 20;
+    return Math.max(0, 100 - (averageDistance / 150) * 100);
   }
 
   private calculateRecencyScore(lastEncounter: Date): number {
     const now = new Date();
-    const hoursSinceLastEncounter = (now.getTime() - lastEncounter.getTime()) / (1000 * 60 * 60);
-    
-    if (hoursSinceLastEncounter <= 24) return 100;
-    if (hoursSinceLastEncounter <= 72) return 80;
-    if (hoursSinceLastEncounter <= 168) return 60;
-    if (hoursSinceLastEncounter <= 720) return 40;
-    return 20;
+    const daysSinceLastEncounter = Math.max(0, (now.getTime() - lastEncounter.getTime()) / (1000 * 60 * 60 * 24));
+
+    return 100 * Math.exp(-daysSinceLastEncounter / 14);
+  }
+
+  private calculateSharedLocationScore(evidence: SharedLocationEvidence[]): number {
+    const distinctLocations = new Set(evidence.map(location => location.venueId)).size;
+    const repeatedVisits = evidence.reduce((total, location) => total + Math.max(0, location.visitCount - 1), 0);
+
+    return Math.min(distinctLocations / 3, 1) * 70 + Math.min(repeatedVisits / 6, 1) * 30;
+  }
+
+  setSharedLocationEvidence(userId: string, evidence: SharedLocationEvidence[]): void {
+    this.sharedLocationEvidence.set(userId, evidence);
+  }
+
+  setCompatibilityScore(userId: string, score: number): void {
+    this.compatibilityScores.set(userId, Math.max(0, Math.min(score, 100)));
   }
 
   private calculateGPSScore(gpsEncounters: ProximityEncounter[]): number {
