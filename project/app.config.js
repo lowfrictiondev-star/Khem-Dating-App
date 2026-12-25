@@ -3,14 +3,14 @@ require('dotenv').config();
 module.exports = {
   expo: {
     name: "Khem",
-    slug: "khem-dating-app",
+    owner: "low-friction-dev",
+    slug: "khemapp",
     version: "1.0.0",
     orientation: "portrait",
     icon: "./assets/images/icon.png",
     scheme: "khem",
     userInterfaceStyle: "automatic",
     newArchEnabled: true,
-    projectId: "edb7709e-41d2-4286-98c9-79a0f92bf76d",
     platforms: ["ios", "android", "web"],
     ios: {
       supportsTablet: true,
@@ -90,7 +90,7 @@ module.exports = {
     },
     extra: {
       eas: {
-        projectId: "edb7709e-41d2-4286-98c9-79a0f92bf76d"
+        projectId: "1775308e-cbbd-4e62-a4e8-9143b3049b39"
       },
       EXPO_PUBLIC_SUPABASE_URL: process.env.EXPO_PUBLIC_SUPABASE_URL,
       EXPO_PUBLIC_SUPABASE_ANON_KEY: process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY

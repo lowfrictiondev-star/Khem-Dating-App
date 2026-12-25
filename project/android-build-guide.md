@@ -4,7 +4,7 @@ Android is the primary development and release target. The app uses Expo managed
 
 ## Build commands
 
-Run these commands from the `project` directory:
+Run these commands from the `project` directory (the dating app source, not the separate `khemapp` starter):
 
 ```powershell
 npm run dev
@@ -14,6 +14,8 @@ npm run build:android:production
 ```
 
 The development and preview profiles produce installable APKs. The production profile produces an Android App Bundle for Play distribution. Install a development build on a physical Android device for native-module and permission testing.
+
+The Android build scripts explicitly pass `--platform android`; use them instead of running a bare `eas build`, which can prompt for a platform or build more than one.
 
 ## Location and privacy
 
