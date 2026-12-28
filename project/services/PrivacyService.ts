@@ -62,9 +62,11 @@ class PrivacyService {
 
   private activePrivacySettings: PrivacySettings = this.getDefaultPrivacySettings();
 
-  private getStorageKey(profileId: string): string {
-    return `khem-privacy:${profileId}`;
+    private getStorageKey(profileId: string): string {
+    const safeId = profileId.replace(/[^a-zA-Z0-9._-]/g, '_');
+    return `khem-privacy_${safeId || 'default'}`;
   }
+
 
   private isPrivacySettings(value: unknown): value is PrivacySettings {
     if (!value || typeof value !== 'object') {

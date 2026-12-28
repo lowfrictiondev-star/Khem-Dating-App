@@ -13,7 +13,7 @@ import {
 import { SplashScreen as ExpoSplashScreen } from 'expo-router';
 import { SplashScreen } from '@/components/SplashScreen';
 import { useAuth } from '@/hooks/useAuth';
-import { bluetoothService } from '@/services/BluetoothService';
+import { proximityService } from '@/services/ProximityService';
 import { supabase, hasSupabaseConfig } from '@/lib/supabase';
 import { databaseInitService } from '@/services/DatabaseInitService';
 
@@ -166,34 +166,36 @@ export default function RootLayout() {
     }
   }, [fontsLoaded, fontError]);
 
-  // Initialize Bluetooth service only on native platforms
+    // Initialize GPS + Bluetooth proximity tracking once the user is signed in
   useEffect(() => {
-    const initializeBluetooth = async () => {
-      if (Platform.OS !== 'web') {
-        try {
-          const initialized = await bluetoothService.initialize();
-          if (initialized) {
-            console.log('Bluetooth service initialized successfully');
-          } else {
-            console.log('Bluetooth service initialization failed');
-          }
-        } catch (error) {
-          console.error('Bluetooth initialization error:', error);
+    if (Platform.OS === 'web' || !user?.id) {
+      return;
+    }
+
+    let isMounted = true;
+
+    const initializeProximity = async () => {
+      try {
+        const initialized = await proximityService.initialize();
+        if (initialized && isMounted) {
+          console.log('Proximity service (GPS + BLE) initialized successfully');
+          await proximityService.startProximityTracking(user.id);
+        } else {
+          console.log('Proximity service initialization failed or permissions denied');
         }
-      } else {
-        console.log('Bluetooth not available on web platform');
+      } catch (error) {
+        console.error('Proximity initialization error:', error);
       }
     };
 
-    initializeBluetooth();
+    initializeProximity();
 
-    // Cleanup on unmount
     return () => {
-      if (Platform.OS !== 'web') {
-        bluetoothService.destroy();
-      }
+      isMounted = false;
+      proximityService.stopProximityTracking();
     };
-  }, []);
+  }, [user?.id]);
+
 
   const handleSplashComplete = () => {
     console.log('RootLayout: Splash animation complete');

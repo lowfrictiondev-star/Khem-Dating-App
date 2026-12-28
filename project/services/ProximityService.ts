@@ -1,8 +1,50 @@
+import { supabase } from '@/lib/supabase';
 import * as Location from 'expo-location';
+import * as TaskManager from 'expo-task-manager';
 import { Platform } from 'react-native';
 import { privacyService } from './PrivacyService';
 import { bluetoothService } from './BluetoothService';
 import { PrivacySettings } from '@/types/User';
+
+
+const BACKGROUND_LOCATION_TASK = 'KHEM_BACKGROUND_LOCATION_TASK';
+
+TaskManager.defineTask(BACKGROUND_LOCATION_TASK, async ({ data, error }) => {
+  if (error) {
+    console.error('Background location task error:', error);
+    return;
+  }
+
+  if (data) {
+    const { locations } = data as { locations: Location.LocationObject[] };
+    const latest = locations[locations.length - 1];
+    if (!latest || !supabase) return;
+
+    const { latitude, longitude } = latest.coords;
+    console.log('Background GPS live:', latitude, longitude);
+
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.user?.id) return;
+
+      const { data: count, error: rpcError } = await supabase.rpc('record_gps_proximity', {
+        p_lat: latitude,
+        p_lng: longitude,
+        p_radius_meters: 100,
+      });
+
+      if (rpcError) {
+        console.error('Failed to record GPS proximity:', rpcError.message);
+      } else if (count && count > 0) {
+        console.log(`Recorded ${count} new GPS encounter(s)`);
+      }
+    } catch (err) {
+      console.error('Background proximity sync error:', err);
+    }
+  }
+});
+
+
 
 export interface VenueInfo {
   name: string;
@@ -207,32 +249,36 @@ class ProximityService {
     
   }
 
-  private async startLocationTracking(): Promise<void> {
+    private async startLocationTracking(): Promise<void> {
     try {
-      if (Platform.OS === 'web') {
-        return;
-      }
+      if (Platform.OS === 'web') return;
 
-      this.locationSubscription = await Location.watchPositionAsync(
-        {
-          accuracy: Location.Accuracy.High,
-          timeInterval: 30000,
-          distanceInterval: 10,
-        },
-        (location) => {
-          this.currentLocation = location;
-          this.processLocationUpdate(location);
-        }
+      const isRegistered = await TaskManager.isTaskRegisteredAsync(
+        BACKGROUND_LOCATION_TASK
       );
+
+      if (!isRegistered) {
+        await Location.startLocationUpdatesAsync(BACKGROUND_LOCATION_TASK, {
+          accuracy: Location.Accuracy.Balanced,
+          timeInterval: 30000, // 30 seconds
+          distanceInterval: 10, // 10 meters
+          foregroundService: {
+            notificationTitle: 'Khem Nearby Matching Active',
+            notificationBody: 'Detecting nearby matches in the background.',
+          },
+        });
+      }
     } catch (error) {
-      console.error('Failed to start location tracking:', error);
+      console.error('Failed to start background location tracking:', error);
     }
   }
 
-  private async startBluetoothTracking(userId: string): Promise<void> {
+
+    private async startBluetoothTracking(userId: string): Promise<void> {
     if (Platform.OS === 'web') return;
 
     try {
+      await bluetoothService.startAdvertising(userId); // <-- add this line
       await bluetoothService.startScanning(userId);
       
       this.bluetoothScanInterval = setInterval(async () => {
@@ -247,11 +293,15 @@ class ProximityService {
     }
   }
 
+
   private processLocationUpdate(location: Location.LocationObject): void {
-    if (Platform.OS !== 'web') {
-      this.processBluetoothEncounters(location);
-    }
+  console.log('GPS live:', location.coords.latitude, location.coords.longitude);
+
+  if (Platform.OS !== 'web') {
+    this.processBluetoothEncounters(location);
   }
+}
+
 
   private async processBluetoothEncounters(location: Location.LocationObject): Promise<void> {
     if (Platform.OS === 'web') return;
@@ -439,6 +489,75 @@ class ProximityService {
     return Math.min(distinctVisitDays.size / 4, 1) * 100;
   }
 
+    async syncEncountersFromSupabase(currentUserId: string): Promise<number> {
+    if (!supabase || !currentUserId) return 0;
+
+    const { data, error } = await supabase
+      .from('proximity_encounters')
+      .select(
+        'profile1_id, profile2_id, latitude, longitude, distance, duration, encounter_method, signal_strength, created_at'
+      )
+      .or(`profile1_id.eq.${currentUserId},profile2_id.eq.${currentUserId}`)
+      .order('created_at', { ascending: false })
+      .limit(200);
+
+    if (error) {
+      console.error('Failed to load proximity encounters from Supabase:', error.message);
+      return 0;
+    }
+
+    // Clear previously synced live encounters so refreshes don't duplicate rows
+    for (const [key, list] of this.encounters.entries()) {
+      const remaining = list.filter((e) => e.source !== 'live');
+      if (remaining.length > 0) {
+        this.encounters.set(key, remaining);
+      } else {
+        this.encounters.delete(key);
+      }
+    }
+
+    let loaded = 0;
+    for (const row of data ?? []) {
+      const otherUserId =
+        row.profile1_id === currentUserId ? row.profile2_id : row.profile1_id;
+      if (!otherUserId || otherUserId === currentUserId) continue;
+
+      const method: 'gps' | 'bluetooth' | 'both' =
+        row.encounter_method === 'bluetooth'
+          ? 'bluetooth'
+          : row.encounter_method === 'both'
+            ? 'both'
+            : 'gps';
+
+      const encounter: ProximityEncounter = {
+        userId: otherUserId,
+        source: 'live',
+        timestamp: new Date(row.created_at),
+        location: {
+          latitude: row.latitude ?? 0,
+          longitude: row.longitude ?? 0,
+        },
+        distance: row.distance ?? 0,
+        duration: row.duration ?? 30,
+        method,
+        signalStrength: row.signal_strength ?? undefined,
+        bluetoothData:
+          method === 'bluetooth' && row.signal_strength != null
+            ? {
+                rssi: row.signal_strength,
+                deviceId: 'supabase-ble',
+              }
+            : undefined,
+      };
+
+      this.addEncounter(otherUserId, encounter);
+      loaded += 1;
+    }
+
+    return loaded;
+  }
+
+
   private calculateProximityScore(averageDistance: number): number {
     return Math.max(0, 100 - (averageDistance / 150) * 100);
   }
@@ -520,10 +639,15 @@ class ProximityService {
   async stopProximityTracking(): Promise<void> {
     this.isTracking = false;
     
-    if (this.locationSubscription) {
-      this.locationSubscription.remove();
-      this.locationSubscription = null;
+        if (Platform.OS !== 'web') {
+      const isRegistered = await TaskManager.isTaskRegisteredAsync(
+        BACKGROUND_LOCATION_TASK
+      );
+      if (isRegistered) {
+        await Location.stopLocationUpdatesAsync(BACKGROUND_LOCATION_TASK);
+      }
     }
+
     
     if (Platform.OS !== 'web') {
       bluetoothService.stopScanning();
