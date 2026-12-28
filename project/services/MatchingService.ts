@@ -5,6 +5,7 @@ import { datingPreferencesService } from './DatingPreferencesService';
 type UserInteraction = Database['public']['Tables']['user_interactions']['Row'];
 type Match = Database['public']['Tables']['matches']['Row'];
 type ProximityEncounter = Database['public']['Tables']['proximity_encounters']['Row'];
+type ProfilePhoto = Database['public']['Tables']['profile_photos']['Row'];
 
 export interface MatchWithProfile extends Match {
   profile1?: any;
@@ -220,9 +221,17 @@ class MatchingService {
       // Combine profiles with their proximity scores
       const proximityMatches = profiles?.map(profile => {
         const score = scores.find(s => s.userId === profile.id);
+        const photos: ProfilePhoto[] = profile.profile_photos || [];
         return {
           ...profile,
-          photos: profile.profile_photos || [],
+          photos: photos
+            .sort(
+              (a, b) =>
+                Number(b.is_primary) - Number(a.is_primary) ||
+                a.photo_order - b.photo_order ||
+                a.id - b.id
+            )
+            .map(photo => photo.photo_url),
           proximityScore: {
             ...score,
             score: score?.totalScore || 0,

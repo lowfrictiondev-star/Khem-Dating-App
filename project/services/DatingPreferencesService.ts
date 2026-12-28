@@ -20,6 +20,7 @@ import { profileService } from './ProfileService';
 type DatingPreferencesRow = Database['public']['Tables']['dating_preferences']['Row'];
 type DatingPreferencesInsert = Database['public']['Tables']['dating_preferences']['Insert'];
 type DatingPreferencesUpdate = Database['public']['Tables']['dating_preferences']['Update'];
+type ProfilePhotoRow = Database['public']['Tables']['profile_photos']['Row'];
 
 class DatingPreferencesService {
   async getDatingPreferences(profileId: string): Promise<{ preferences: DatingPreferences | null; error: Error | null }> {
@@ -197,6 +198,7 @@ class DatingPreferencesService {
         }
 
         if (isMutuallyCompatible) {
+          const profilePhotos: ProfilePhotoRow[] = profile.profile_photos || [];
           const userProfile: UserProfile = {
             id: profile.id,
             name: profile.name || '',
@@ -206,6 +208,12 @@ class DatingPreferencesService {
             occupation: profile.occupation || '',
             verified: profile.verified || false,
             interests: profile.interests || [],
+            photos: profilePhotos.sort(
+              (a, b) =>
+                Number(b.is_primary) - Number(a.is_primary) ||
+                a.photo_order - b.photo_order ||
+                a.id - b.id
+            ),
             instagramHandle: profile.instagram_handle || undefined,
             relationshipStatus: profile.relationship_status as any || 'single',
             gender: profile.gender as any || 'man',

@@ -11,6 +11,14 @@ type ProfilePhoto = Database['public']['Tables']['profile_photos']['Row'];
 type PrivacySettings = Database['public']['Tables']['privacy_settings']['Row'];
 type PrivateZone = Database['public']['Tables']['private_zones']['Row'];
 
+const sortProfilePhotos = (photos: ProfilePhoto[]) =>
+  [...photos].sort(
+    (a, b) =>
+      Number(b.is_primary) - Number(a.is_primary) ||
+      a.photo_order - b.photo_order ||
+      a.id - b.id
+  );
+
 export interface ProfileWithPhotos extends Profile {
   photos: ProfilePhoto[];
   privacy_settings?: PrivacySettings;
@@ -202,7 +210,7 @@ class ProfileService {
 
         const profileWithPhotos = {
           ...retryProfile,
-          photos: (retryProfile.profile_photos || []).sort((a: ProfilePhoto, b: ProfilePhoto) => a.photo_order - b.photo_order),
+          photos: sortProfilePhotos(retryProfile.profile_photos || []),
           privacy_settings: retryProfile.privacy_settings?.[0] || null,
           private_zones: retryProfile.private_zones || [],
         };
@@ -212,7 +220,7 @@ class ProfileService {
 
       const profileWithPhotos = {
         ...profile,
-        photos: (profile.profile_photos || []).sort((a: ProfilePhoto, b: ProfilePhoto) => a.photo_order - b.photo_order),
+        photos: sortProfilePhotos(profile.profile_photos || []),
         privacy_settings: profile.privacy_settings?.[0] || null,
         private_zones: profile.private_zones || [],
       };
@@ -238,6 +246,30 @@ class ProfileService {
     }
   }
 
+  async getProfilePhotos(profileId: string): Promise<{ photos: ProfilePhoto[]; error: Error | null }> {
+    if (!supabase) {
+      return { photos: [], error: new Error('Supabase not configured') };
+    }
+
+    try {
+      const { data, error } = await supabase
+        .from('profile_photos')
+        .select('*')
+        .eq('profile_id', profileId);
+
+      if (error) {
+        return { photos: [], error };
+      }
+
+      return { photos: sortProfilePhotos(data || []), error: null };
+    } catch (error) {
+      return {
+        photos: [],
+        error: error instanceof Error ? error : new Error(String(error)),
+      };
+    }
+  }
+
   async getDiscoveryProfiles(
     currentUserId: string,
     limit: number = 10,
@@ -260,7 +292,7 @@ class ProfileService {
       } else {
         const profilesWithPhotos = compatibleProfiles.map((profile: UserProfile) => ({
           ...profile,
-          photos: [] as ProfilePhoto[],
+          photos: sortProfilePhotos(profile.photos || []),
           privacy_settings: null,
           private_zones: [] as PrivateZone[],
         })) as unknown as ProfileWithPhotos[];
@@ -310,7 +342,7 @@ class ProfileService {
 
       const profilesWithPhotos = profiles?.map((profile: Profile & { profile_photos?: ProfilePhoto[] }) => ({
         ...profile,
-        photos: (profile.profile_photos || []).sort((a: ProfilePhoto, b: ProfilePhoto) => a.photo_order - b.photo_order),
+        photos: sortProfilePhotos(profile.profile_photos || []),
       })) || [];
 
       return { profiles: profilesWithPhotos, error: null };
@@ -325,6 +357,10 @@ class ProfileService {
     mimeType: string,
     photoOrder: number = 0
   ): Promise<{ photo: ProfilePhoto | null; error: Error | null }> {
+    if (!supabase) {
+      return { photo: null, error: new Error('Supabase not configured') };
+    }
+
     try {
       remoteLogger.info('ProfileService: Starting native-safe photo upload', {
         profileId,
@@ -571,24 +607,37 @@ class ProfileService {
     }
   }
 
-  async deletePhoto(photoId: string): Promise<{ error: Error | null }> {
+  async deletePhoto(photoId: string): Promise<{ photos: ProfilePhoto[] | null; error: Error | null }> {
+    if (!supabase) {
+      return { photos: null, error: new Error('Supabase not configured') };
+    }
+
     try {
       remoteLogger.info('ProfileService: Deleting photo', { photoId });
 
+      const numericPhotoId = Number(photoId);
+      if (!Number.isSafeInteger(numericPhotoId) || numericPhotoId <= 0) {
+        return { photos: null, error: new Error('Invalid photo ID') };
+      }
+
       const { data: photo, error: fetchError } = await supabase
         .from('profile_photos')
-        .select('id, file_path, photo_url')
-        .eq('id', photoId)
+        .select('id, profile_id, file_path')
+        .eq('id', numericPhotoId)
         .single();
 
       if (fetchError) {
         remoteLogger.error('ProfileService: Failed to fetch photo for deletion', fetchError);
-        return { error: fetchError };
+        return { photos: null, error: fetchError };
       }
 
       if (!photo) {
         remoteLogger.error('ProfileService: Photo not found', { photoId });
-        return { error: new Error('Photo not found') };
+        return { photos: null, error: new Error('Photo not found') };
+      }
+
+      if (!photo.file_path) {
+        return { photos: null, error: new Error('Photo storage path is missing') };
       }
 
       remoteLogger.info('ProfileService: Found photo to delete', {
@@ -596,80 +645,139 @@ class ProfileService {
         filePath: photo.file_path
       });
 
-      if (photo.file_path) {
-        remoteLogger.info('ProfileService: Deleting from storage using file_path', {
-          filePath: photo.file_path
-        });
-
-        const { error: storageError } = await supabase.storage
-          .from('profile-photos')
-          .remove([photo.file_path]);
-
-        if (storageError) {
-          remoteLogger.warn('ProfileService: Failed to delete from storage', {
-            error: storageError.message,
-            filePath: photo.file_path
-          });
-        } else {
-          remoteLogger.info('ProfileService: Storage file deleted successfully');
-        }
-      } else {
-        remoteLogger.warn('ProfileService: No file_path found, skipping storage deletion');
-      }
-
-      const { error: dbError } = await supabase
-        .from('profile_photos')
-        .delete()
-        .eq('id', photoId);
+      const { error: dbError } = await supabase.rpc('delete_profile_photo', {
+        p_photo_id: numericPhotoId,
+      });
 
       if (dbError) {
         remoteLogger.error('ProfileService: Failed to delete photo from database', {
           error: dbError.message,
           photoId
         });
-        return { error: dbError };
+        return { photos: null, error: dbError };
       }
 
-      remoteLogger.info('ProfileService: Photo deleted successfully from DB', { photoId });
+      remoteLogger.info('ProfileService: Photo record deleted successfully', { photoId });
 
-      return { error: null };
+      const { error: storageError } = await supabase.storage
+        .from('profile-photos')
+        .remove([photo.file_path]);
+      const result = await this.getProfilePhotos(photo.profile_id);
+
+      if (storageError || result.error) {
+        const details = [
+          storageError?.message,
+          result.error ? `Could not refresh photos: ${result.error.message}` : null,
+        ].filter(Boolean).join('; ');
+        remoteLogger.error('ProfileService: Post-delete cleanup or refresh failed', {
+          error: details,
+          photoId: photo.id,
+          filePath: photo.file_path,
+        });
+        return {
+          photos: result.error ? null : result.photos,
+          error: new Error(storageError
+            ? `Photo removed from your profile, but its stored file could not be deleted: ${details}`
+            : `Photo deleted, but the updated photo list could not be loaded: ${details}`),
+        };
+      }
+
+      return result;
     } catch (error) {
       const err = error instanceof Error ? error : new Error(String(error));
       remoteLogger.error('ProfileService: Delete photo catch error', {
         message: err.message,
         platform: Platform.OS
       });
-      return { error: err };
+      return { photos: null, error: err };
     }
   }
 
-  async reorderPhotos(profileId: string, photoIds: string[]): Promise<{ error: Error | null }> {
+  async replacePhoto(
+    profileId: string,
+    photoId: number,
+    fileUri: string,
+    mimeType: string
+  ): Promise<{ photos: ProfilePhoto[] | null; error: Error | null }> {
+    const { photos: currentPhotos, error: fetchError } = await this.getProfilePhotos(profileId);
+    if (fetchError) {
+      return { photos: null, error: fetchError };
+    }
+
+    const replacedIndex = currentPhotos.findIndex(photo => photo.id === photoId);
+    if (replacedIndex < 0) {
+      return { photos: null, error: new Error('Photo not found') };
+    }
+
+    const { photo: newPhoto, error: uploadError } = await this.uploadPhoto(
+      profileId,
+      fileUri,
+      mimeType,
+      currentPhotos.length
+    );
+    if (uploadError || !newPhoto) {
+      return { photos: null, error: uploadError || new Error('Replacement photo upload failed') };
+    }
+
+    const desiredOrder = [...currentPhotos];
+    const [replacedPhoto] = desiredOrder.splice(replacedIndex, 1);
+    desiredOrder.splice(replacedIndex, 0, newPhoto);
+    desiredOrder.push(replacedPhoto);
+
+    const { error: reorderError } = await this.reorderPhotos(
+      profileId,
+      desiredOrder.map(photo => String(photo.id))
+    );
+    if (reorderError) {
+      const cleanupResult = await this.deletePhoto(String(newPhoto.id));
+      const refreshed = await this.getProfilePhotos(profileId);
+      const error = cleanupResult.error
+        ? new Error(`${reorderError.message}; replacement cleanup failed: ${cleanupResult.error.message}`)
+        : reorderError;
+      return { photos: refreshed.photos, error: refreshed.error || error };
+    }
+
+    const { photos, error: deleteError } = await this.deletePhoto(String(replacedPhoto.id));
+    if (deleteError) {
+      const refreshed = await this.getProfilePhotos(profileId);
+      return { photos: refreshed.photos, error: refreshed.error || deleteError };
+    }
+
+    return { photos, error: null };
+  }
+
+  async reorderPhotos(
+    profileId: string,
+    photoIds: string[]
+  ): Promise<{ photos: ProfilePhoto[] | null; error: Error | null }> {
+    if (!supabase) {
+      return { photos: null, error: new Error('Supabase not configured') };
+    }
+
     try {
-      // Update photo order and primary status
-      const updates = photoIds.map((photoId, index) => ({
-        id: photoId,
-        photo_order: index,
-        is_primary: index === 0,
-      }));
-
-      for (const update of updates) {
-        const { error } = await supabase
-          .from('profile_photos')
-          .update({
-            photo_order: update.photo_order,
-            is_primary: update.is_primary,
-          })
-          .eq('id', update.id)
-          .eq('profile_id', profileId);
-
-        if (error) {
-          return { error };
-        }
+      const numericPhotoIds = photoIds.map(Number);
+      if (
+        numericPhotoIds.some(id => !Number.isSafeInteger(id) || id <= 0) ||
+        new Set(numericPhotoIds).size !== numericPhotoIds.length
+      ) {
+        return { photos: null, error: new Error('Invalid photo ordering') };
       }
 
-      return { error: null };
+      const { error } = await supabase.rpc('reorder_profile_photos', {
+        p_profile_id: profileId,
+        p_photo_ids: numericPhotoIds,
+      });
+
+      if (error) {
+        return { photos: null, error };
+      }
+
+      return this.getProfilePhotos(profileId);
     } catch (error) {
-      return { error: error as Error };
+      return {
+        photos: null,
+        error: error instanceof Error ? error : new Error(String(error)),
+      };
     }
   }
 

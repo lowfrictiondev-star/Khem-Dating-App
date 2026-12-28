@@ -1,150 +1,67 @@
-# Photo Upload Fix - Placeholder Squares Issue
+# Profile photo lifecycle
 
-## Problem
-Profile photos were creating placeholder squares instead of rendering properly. The issue was caused by:
+## What the phone logs establish
 
-1. URLs being returned before Supabase CDN fully propagated the image
-2. Insufficient cache-busting across all platforms
-3. HEAD requests in accessibility tests not matching actual Image component behavior
-4. No retry mechanism when images failed to load
+The supplied Expo log showed one Android test photo with non-zero local bytes, a successful Storage upload and download of the same byte count, a successful `profile_photos` insert marked primary, and a profile fetch returning that row. This is evidence that upload and metadata persistence succeeded for that test. The logs did not show an unauthenticated public-URL response or a React Native `Image` `onLoad`/`onError` callback, so they did not establish why the thumbnail failed.
 
-## Solution
+## Current implementation
 
-### Fix 1: Universal Cache-Busting
-**File**: `services/ProfileService.ts:228-234`
+### Upload and database persistence
 
-Changed from iOS-only cache parameters to universal cache-busting for all platforms:
-```typescript
-// Before: Only iOS got cache parameters
-const finalPublicUrl = Platform.OS === 'ios'
-  ? `${publicUrl}?t=${timestamp}&v=${randomId}`
-  : publicUrl;
+`PhotoUploadModal` opens the camera or library, optionally crops the image, and passes its URI and MIME type to `ProfileService.uploadPhoto`.
 
-// After: All platforms get cache parameters
-const finalPublicUrl = `${publicUrl}?t=${timestamp}&v=${randomId}`;
-```
+The service:
 
-### Fix 2: Enhanced URL Accessibility Test
-**File**: `services/ProfileService.ts:242-333`
+1. Confirms the profile exists and the local file is present, non-empty, and no larger than 10 MB.
+2. Reads and decodes the file into bytes and uploads it to the `profile-photos` bucket under `{profileId}/{timestamp}_{random}.{extension}`.
+3. Downloads the object back from Storage and verifies that the response has non-zero size.
+4. Inserts a `profile_photos` row with the clean public URL, Storage path, order, and primary flag.
+5. Removes the uploaded Storage object if verification or the metadata insert fails.
 
-Improved the accessibility test to actually fetch image data:
-- Changed from HEAD to GET requests (matches Image component behavior)
-- Increased retries to 5 attempts for all platforms
-- Progressive delay (1500ms × retry count) to allow CDN propagation
-- Validates actual image blob data, not just headers
-- Fails the upload if URL not accessible (prevents broken URLs)
+The download verification uses the authenticated Storage client. It does **not** prove that an unauthenticated public URL is readable or that React Native can render the image.
 
-Key improvements:
-```typescript
-// Fetch actual image data
-const testResponse = await fetch(finalPublicUrl, {
-  method: 'GET',  // Changed from 'HEAD'
-  cache: 'no-cache',
-  // ...
-});
+### Rendering and diagnostics
 
-// Verify we got real image data
-const blob = await testResponse.blob();
-if (blob.size > 0) {
-  urlAccessible = true;
-}
+Profile views sort photo rows by primary flag, order, and ID. `ProfilePhotoImage` appends render-only query parameters to avoid reusing a stale image cache entry, records `Image` load/error callbacks, retries once after a short delay, and then shows the provided error state. The saved `photo_url` remains the clean URL.
 
-// Fail fast if image isn't accessible
-if (!urlAccessible) {
-  return {
-    photo: null,
-    error: new Error('URL not accessible after 5 retries. Please check your connection and try again.')
-  };
-}
-```
+On a device, use the `ProfilePhotoImage` log entries to distinguish:
 
-### Fix 3: Simplified Upload Options
-**File**: `services/ProfileService.ts:191-204`
+- no photo row returned by the profile query;
+- `Image` load failure (inspect the sanitized native error and public bucket policy);
+- successful `Image` load with a remaining layout/UI issue.
 
-Removed platform-specific logic and set `cacheControl: 'no-cache'` for all uploads:
-```typescript
-// Before: Different cache settings per platform
-const uploadOptions = {
-  cacheControl: '3600',  // 1 hour
-  // ...
-};
-if (Platform.OS === 'ios') {
-  uploadOptions.cacheControl = 'no-cache';
-}
+### Replace, delete, and primary selection
 
-// After: Consistent no-cache for all platforms
-const { data: uploadData, error: uploadError } = await supabase.storage
-  .from('profile-photos')
-  .upload(fileName, photoFile, {
-    cacheControl: 'no-cache',  // Prevents caching issues
-    // ...
-  });
-```
+- **Replace:** uploads a new object/row, reorders the new row into the replaced row's position, then removes the old row and object. This is a multi-step operation across database and Storage, not one transaction; the service reports failures and refreshes the available photo list.
+- **Delete:** `delete_profile_photo` removes the database row and compacts order/promotes the next photo; the client then removes the Storage object. If Storage cleanup fails, the photo is removed from the profile but the service reports that the object may remain orphaned.
+- **Primary:** selecting a photo reorders it to position zero. The database RPC sets exactly the first ordered photo primary.
 
-### Fix 4: Image Retry Mechanism - PhotoManager
-**File**: `components/PhotoManager.tsx:118-150`
+These mutations depend on `supabase/migrations/20261227190000_profile_photo_lifecycle.sql`. The migration exists in the repository but has **not** been applied or verified against the live Supabase project. Do not expect replace/delete/primary changes to work on a database without those functions.
 
-Added automatic retry when images fail to load:
-- Retries once after 2-second delay
-- Adds new cache-busting parameter on retry
-- Updates URL in state to trigger re-render
-- Only shows error state after retry fails
+## Required backend checks
 
-```typescript
-const handleImageError = (photoUrl: string) => {
-  const currentState = imageLoadStates[photoUrl];
-  if (currentState !== 'error') {
-    // First failure: retry after delay
-    setTimeout(() => {
-      const retryUrl = `${photoUrl}&retry=${Date.now()}`;
-      // Update photo URL to trigger reload
-      const updatedPhotos = [...currentPhotos];
-      updatedPhotos[photoIndex] = retryUrl;
-      setCurrentPhotos(updatedPhotos);
-    }, 2000);
-  } else {
-    // Second failure: show error
-    setImageLoadStates(prev => ({ ...prev, [photoUrl]: 'error' }));
-  }
-};
-```
+Before testing the new lifecycle against a real account:
 
-### Fix 5: Image Retry Mechanism - PhotoUploadModal
-**File**: `components/PhotoUploadModal.tsx:321-353`
+1. Confirm the selected EAS profile targets the intended Supabase project.
+2. Compare the live `profile_photos` schema with the migration assumptions: UUID `profile_id`, numeric/bigint `id`, and `photo_order` / `is_primary` columns.
+3. Review the existing table RLS policies and grants. The migration functions are `SECURITY INVOKER`, so authenticated users need permitted access to their own rows for the updates/deletes performed inside the functions.
+4. Review the `profile-photos` bucket and its policies. The app builds public URLs; confirm public read is an intentional privacy choice and owner-scoped writes/deletes match the `{profileId}/...` path.
+5. Apply the migration to the intended project using the team's approved Supabase workflow, then verify both RPCs exist. Applying it is a backend operation and has not been done by this change.
 
-Same retry logic applied to the upload modal component.
+See [Supabase setup](./SUPABASE_SETUP.md) and [Storage policies](./STORAGE_POLICIES.md).
 
-## Expected Behavior
+## Device acceptance checklist
 
-1. **Upload Process**:
-   - File uploaded to Supabase Storage with `no-cache` setting
-   - System waits and verifies actual image data is accessible (up to 5 retries with progressive delays)
-   - Only saves URL to database after confirming image is accessible
-   - Returns error if image not accessible after retries
+Run on a signed-in Android and iOS account after the migration and policies are verified:
 
-2. **Image Display**:
-   - All images load with cache-busting parameters
-   - Loading spinner shows while image loads
-   - Automatic retry if initial load fails
-   - Error state only shows after retry fails
+- Upload a cropped library image and a camera image; confirm a non-zero byte upload, one row, and a rendered thumbnail.
+- Force a failed/slow image request and confirm one retry followed by either a successful image or a visible error state.
+- Open the stored public URL without an authenticated session in a controlled test; verify the response is an image. Do not paste the URL or keys into issue logs.
+- Add several photos; confirm display order and exactly one primary photo.
+- Set a non-primary photo as primary; reload the profile and confirm it persists.
+- Delete the primary photo; confirm the next photo becomes primary and order is contiguous.
+- Replace a photo; confirm the new image appears in the original slot, the old row is removed, and the final count is unchanged.
+- Test unauthorized cross-user photo operations and confirm RLS denies them.
+- Simulate Storage cleanup failure and confirm the UI reports the partial failure without keeping a deleted photo in the profile list.
 
-3. **Result**:
-   - No more placeholder squares
-   - Images display correctly or show clear error state
-   - Better user feedback during upload and display
-
-## Testing Verification
-
-Build verified successfully:
-- Bundled in 132,920ms (133 seconds)
-- Bundle size: 3.33 MB
-- No compilation errors
-- All 2,499 modules bundled successfully
-
-## Notes
-
-- The fix balances user experience with reliability
-- Progressive delays allow CDN time to propagate
-- Retry mechanisms handle temporary network issues
-- Fail-fast approach prevents saving inaccessible URLs
-- All platforms now have consistent behavior
+No device acceptance run or live database migration application is claimed by this documentation update.

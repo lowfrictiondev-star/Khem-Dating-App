@@ -1,16 +1,16 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   TouchableOpacity,
-  Image,
   ScrollView,
   Alert,
   ActivityIndicator,
 } from 'react-native';
 import { Camera, CreditCard as Edit3, Star, CircleAlert as AlertCircle, RefreshCw } from 'lucide-react-native';
 import { PhotoUploadModal } from './PhotoUploadModal';
+import { ProfilePhotoImage } from './ProfilePhotoImage';
 import { profileService } from '@/services/ProfileService';
 import { Database } from '@/types/database';
 
@@ -33,8 +33,6 @@ export function PhotoManager({
   const [currentPhotos, setCurrentPhotos] = useState<ProfilePhoto[]>(photos);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [imageLoadStates, setImageLoadStates] = useState<{ [key: number]: 'loading' | 'loaded' | 'error' }>({});
-  const seenPhotoIds = useRef<Set<number>>(new Set());
 
   useEffect(() => {
     console.log('📸 PhotoManager: Photos updated', {
@@ -42,17 +40,6 @@ export function PhotoManager({
       photoIds: photos.slice(0, 3).map(p => p.id)
     });
     setCurrentPhotos(photos);
-
-    setImageLoadStates(prev => {
-      const newLoadStates = { ...prev };
-      photos.forEach(photo => {
-        if (!seenPhotoIds.current.has(photo.id)) {
-          newLoadStates[photo.id] = 'loading';
-          seenPhotoIds.current.add(photo.id);
-        }
-      });
-      return newLoadStates;
-    });
   }, [photos]);
 
   const handlePhotosUpdated = (updatedPhotos: ProfilePhoto[]) => {
@@ -81,18 +68,13 @@ export function PhotoManager({
             reorderedPhotos.unshift(selectedPhoto);
 
             const photoIds = reorderedPhotos.map(p => String(p.id));
-            const { error } = await profileService.reorderPhotos(profileId, photoIds);
+            const { photos, error } = await profileService.reorderPhotos(profileId, photoIds);
 
-            if (error) {
+            if (error || !photos) {
               console.error('📸 PhotoManager: Failed to reorder photos', error);
               Alert.alert('Error', 'Failed to set primary photo');
             } else {
-              const updatedPhotos = reorderedPhotos.map((p, idx) => ({
-                ...p,
-                photo_order: idx,
-                is_primary: idx === 0
-              }));
-              handlePhotosUpdated(updatedPhotos);
+              handlePhotosUpdated(photos);
             }
           },
         },
@@ -105,18 +87,17 @@ export function PhotoManager({
     setError(null);
 
     try {
-      const { profile, error } = await profileService.getProfile(profileId);
+      const { photos, error } = await profileService.getProfilePhotos(profileId);
 
       if (error) {
         setError('Failed to refresh photos');
         console.error('📸 PhotoManager: Failed to refresh photos', error);
-      } else if (profile) {
+      } else {
         console.log('📸 PhotoManager: Refreshed photos', {
-          count: profile.photos.length,
-          photoIds: profile.photos.map(p => p.id)
+          count: photos.length,
+          photoIds: photos.map(p => p.id)
         });
-        seenPhotoIds.current.clear();
-        handlePhotosUpdated(profile.photos);
+        handlePhotosUpdated(photos);
       }
     } catch (error) {
       setError('Failed to refresh photos');
@@ -124,21 +105,6 @@ export function PhotoManager({
     } finally {
       setLoading(false);
     }
-  };
-
-  const handleImageLoad = (photoId: number) => {
-    setImageLoadStates(prev => ({
-      ...prev,
-      [photoId]: 'loaded'
-    }));
-  };
-
-  const handleImageError = (photoId: number) => {
-    console.error('📸 PhotoManager: Image failed to load for photo ID:', photoId);
-    setImageLoadStates(prev => ({
-      ...prev,
-      [photoId]: 'error'
-    }));
   };
 
   if (currentPhotos.length === 0 && editable) {
@@ -221,9 +187,6 @@ export function PhotoManager({
         showsHorizontalScrollIndicator={false}
         contentContainerStyle={styles.photosContainer}>
         {currentPhotos.map((photo, index) => {
-          const loadState = imageLoadStates[photo.id] || 'loading';
-          const displayUrl = `${photo.photo_url}?cb=${photo.id}`;
-
           return (
             <TouchableOpacity
               key={photo.id}
@@ -232,29 +195,23 @@ export function PhotoManager({
               disabled={!editable}>
 
               <View style={styles.imageContainer}>
-                <Image
-                  source={{
-                    uri: displayUrl,
-                    cache: 'reload'
-                  }}
+                <ProfilePhotoImage
+                  photoId={photo.id}
+                  photoUrl={photo.photo_url}
                   style={styles.photo}
-                  onLoad={() => handleImageLoad(photo.id)}
-                  onError={() => handleImageError(photo.id)}
                   resizeMode="cover"
-                />
-
-                {loadState === 'loading' && (
-                  <View style={styles.loadingOverlay}>
+                  loadingOverlay={
+                    <View style={styles.loadingOverlay}>
                     <ActivityIndicator size="small" color="#FF4458" />
-                  </View>
-                )}
-
-                {loadState === 'error' && (
-                  <View style={styles.errorOverlay}>
+                    </View>
+                  }
+                  errorOverlay={
+                    <View style={styles.errorOverlay}>
                     <Camera size={24} color="#999" />
                     <Text style={styles.imageErrorText}>Failed to load</Text>
-                  </View>
-                )}
+                    </View>
+                  }
+                />
               </View>
 
               {index === 0 && (

@@ -1,133 +1,36 @@
-# iOS Build Checklist for Khem Dating App
+# Release readiness checklist
 
-## 🚀 Pre-Build Checklist
+Do not mark an item complete until the evidence exists for the intended release artifact and backend.
 
-### ✅ **EAS Configuration**
-- [x] EAS CLI installed globally
-- [x] `eas.json` configured with proper build profiles
-- [x] `app.json` updated with iOS-specific settings
-- [x] Bundle identifier set: `com.khem.dating`
+## App and configuration
 
-### ✅ **iOS Requirements**
-- [x] All required permissions added to `infoPlist`
-- [x] Location permissions (for proximity matching)
-- [x] Camera permissions (for profile photos)
-- [x] Photo library permissions
-- [x] Notification permissions
+- [ ] Confirm the app identifier, display name, icons, splash assets, privacy strings, and version.
+- [ ] Verify the selected EAS profile targets the approved Supabase project without exposing client keys in logs.
+- [ ] Replace Apple submission placeholders in `eas.json` and confirm signing.
+- [ ] Resolve or explicitly accept repository-wide lint/typecheck errors.
 
-### ✅ **App Store Connect Setup Needed**
-- [ ] Apple Developer Account (required)
-- [ ] App Store Connect app created
-- [ ] Bundle ID registered: `com.khem.dating`
-- [ ] Certificates and provisioning profiles
+## Backend and privacy
 
-## 📱 **Build Commands**
+- [ ] Compare live schema, grants, RLS policies, and Storage bucket settings against app requirements.
+- [ ] Apply and verify the profile-photo lifecycle migration in the intended project.
+- [ ] Validate account ownership boundaries for profile photos and test with a second account.
+- [ ] Complete legal/privacy review for location, profile, photo, and account-deletion behavior.
+- [ ] Verify user reporting, blocking, retention, and deletion flows before claiming them in store copy.
 
-### **Step 1: Login to EAS**
-```bash
-eas login
-```
+## Photo acceptance
 
-### **Step 2: Configure Build**
-```bash
-eas build:configure
-```
+- [ ] Upload a library image and a camera image on Android and iOS.
+- [ ] Verify stored object bytes, corresponding metadata row, public/signed URL behavior, and rendered `Image`.
+- [ ] Verify one retry and a visible error state on load failure.
+- [ ] Verify replace, delete, primary selection, promotion after deleting primary, and persisted ordering.
+- [ ] Confirm no Storage object or database row is unintentionally left behind after failure.
 
-### **Step 3: Build for TestFlight (Preview)**
-```bash
-eas build --platform ios --profile preview
-```
+## Product and platform testing
 
-### **Step 4: Submit to TestFlight**
-```bash
-eas submit --platform ios
-```
+- [ ] Confirm mock/demo data is not mistaken for production matching or messaging.
+- [ ] Test authentication and profile flows on release builds.
+- [ ] Test permissions, accessibility, offline/error states, and supported device sizes.
+- [ ] Run platform-specific smoke tests and review crash/error reporting.
+- [ ] Validate App Store / Play listing copy and screenshots against actually shipped features.
 
-## 🎯 **What Happens Next**
-
-### **During Build:**
-1. EAS will create a cloud build environment
-2. Install all dependencies
-3. Configure iOS project with your settings
-4. Build the `.ipa` file
-5. Provide download link when complete
-
-### **For TestFlight:**
-1. Upload `.ipa` to App Store Connect
-2. Process through Apple's review (usually 24-48 hours)
-3. Available for internal testing
-4. Can add external testers (up to 10,000)
-
-## 🔧 **Troubleshooting**
-
-### **Common Issues:**
-- **Missing Apple Developer Account**: Need paid developer account ($99/year)
-- **Bundle ID conflicts**: Make sure `com.khem.dating` is unique
-- **Certificate issues**: EAS will help generate these automatically
-- **Build failures**: Check logs for missing dependencies or config issues
-
-### **Build Time:**
-- **First build**: 15-25 minutes (setting up environment)
-- **Subsequent builds**: 8-15 minutes
-- **With cache**: 5-10 minutes
-
-## 📊 **Key Features Ready for Testing**
-
-### **Core Dating Features:**
-- ✅ User authentication and profiles
-- ✅ Photo upload and management
-- ✅ Swipe-based discovery
-- ✅ Real-time messaging
-- ✅ Match system
-
-### **Unique Khem Features:**
-- ✅ Proximity-based matching
-- ✅ Privacy zones and venue-only matching
-- ✅ Instagram integration
-- ✅ Smart match insights
-- ✅ Comprehensive notification system
-
-### **Production-Ready Elements:**
-- ✅ Professional UI/UX design
-- ✅ Proper error handling
-- ✅ Loading states and feedback
-- ✅ Privacy controls
-- ✅ Scalable architecture
-
-## 🎨 **App Store Assets Ready**
-- ✅ App description optimized for dating app keywords
-- ✅ Screenshot requirements documented
-- ✅ Privacy policy template
-- ✅ Feature highlights for App Store listing
-
-## 💡 **Beta Testing Strategy**
-
-### **Phase 1: Internal Testing (Week 1)**
-- 5-10 team members/friends
-- Focus on core functionality
-- Test proximity features in real locations
-
-### **Phase 2: Closed Beta (Week 2-3)**
-- 25-50 selected users
-- Geographic diversity for location testing
-- Gather feedback on user experience
-
-### **Phase 3: Open Beta (Week 4-5)**
-- 100-500 users via TestFlight
-- Real-world usage data
-- Performance and scalability testing
-
-## 📈 **Metrics to Track**
-- App crashes and stability
-- User onboarding completion rate
-- Photo upload success rate
-- Location permission grant rate
-- Proximity match generation
-- User engagement and retention
-
-## 🚀 **Ready for Investor Demo**
-This build will demonstrate:
-- **Technical execution**: Professional, production-ready app
-- **Unique value proposition**: Proximity-based matching
-- **Market validation**: Real user testing data
-- **Scalability**: Built with modern, scalable architecture
+See [architecture](./docs/ARCHITECTURE.md), [photo lifecycle](./photo-upload-fix.md), and [verification results](./VERIFICATION_RESULTS.md).

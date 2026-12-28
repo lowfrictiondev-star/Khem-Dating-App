@@ -8,8 +8,8 @@
       "developmentClient": true,
       "distribution": "internal",
       "env": {
-        "EXPO_PUBLIC_SUPABASE_URL": "https://ilsnedtjpobyrxqnanas.supabase.co",
-        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imlsc25lZHRqcG9ieXJ4cW5hbmFzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjgzMDA4NzUsImV4cCI6MjA4Mzg3Njg3NX0.5_k1WB1i3YlvHMK2SmRfuWmF8Ra1s0mYsJaGgpZqdSY"
+        "EXPO_PUBLIC_SUPABASE_URL": "https://gdqmilaekxyjjitrkvpz.supabase.co",
+        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "sb_publishable_rTAwK6EIQ06kvYynUsG01g_ZaxHX_Ll"
       },
       "ios": {
         "simulator": true
@@ -21,8 +21,8 @@
     "preview": {
       "distribution": "internal",
       "env": {
-        "EXPO_PUBLIC_SUPABASE_URL": "https://ilsnedtjpobyrxqnanas.supabase.co",
-        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imlsc25lZHRqcG9ieXJ4cW5hbmFzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjgzMDA4NzUsImV4cCI6MjA4Mzg3Njg3NX0.5_k1WB1i3YlvHMK2SmRfuWmF8Ra1s0mYsJaGgpZqdSY"
+        "EXPO_PUBLIC_SUPABASE_URL": "https://gdqmilaekxyjjitrkvpz.supabase.co",
+        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "sb_publishable_rTAwK6EIQ06kvYynUsG01g_ZaxHX_Ll"
       },
       "ios": {
         "simulator": false,
@@ -35,8 +35,8 @@
     "production": {
       "autoIncrement": true,
       "env": {
-        "EXPO_PUBLIC_SUPABASE_URL": "https://ilsnedtjpobyrxqnanas.supabase.co",
-        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imlsc25lZHRqcG9ieXJ4cW5hbmFzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjgzMDA4NzUsImV4cCI6MjA4Mzg3Njg3NX0.5_k1WB1i3YlvHMK2SmRfuWmF8Ra1s0mYsJaGgpZqdSY"
+        "EXPO_PUBLIC_SUPABASE_URL": "https://gdqmilaekxyjjitrkvpz.supabase.co",
+        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "sb_publishable_rTAwK6EIQ06kvYynUsG01g_ZaxHX_Ll"
       },
       "ios": {
         "buildConfiguration": "Release"

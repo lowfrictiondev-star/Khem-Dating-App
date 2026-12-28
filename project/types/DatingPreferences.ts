@@ -1,3 +1,7 @@
+import type { Database } from './database';
+
+type ProfilePhoto = Database['public']['Tables']['profile_photos']['Row'];
+
 export interface DatingPreferences {
   id: string;
   profileId: string;
@@ -66,6 +70,7 @@ export interface UserProfile {
   occupation: string;
   verified: boolean;
   interests: string[];
+  photos?: ProfilePhoto[];
   instagramHandle?: string;
   
   // Personal attributes

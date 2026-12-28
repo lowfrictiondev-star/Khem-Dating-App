@@ -405,6 +405,19 @@ export interface Database {
       [_ in never]: never
     }
     Functions: {
+      reorder_profile_photos: {
+        Args: {
+          p_profile_id: string
+          p_photo_ids: number[]
+        }
+        Returns: undefined
+      }
+      delete_profile_photo: {
+        Args: {
+          p_photo_id: number
+        }
+        Returns: undefined
+      }
       calculate_proximity_score: {
         Args: {
           target_profile_id: string

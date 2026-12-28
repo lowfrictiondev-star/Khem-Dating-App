@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState } from 'react';
 import {
   View,
   Text,
@@ -7,15 +7,15 @@ import {
   TouchableOpacity,
   Alert,
   Platform,
-  Image,
   ScrollView,
   ActivityIndicator,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Camera, Image as ImageIcon, X, Upload, Trash2, CircleCheck as CheckCircle } from 'lucide-react-native';
+import { Camera, Image as ImageIcon, X, Trash2, CircleCheck as CheckCircle, RefreshCw, Star } from 'lucide-react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { profileService } from '@/services/ProfileService';
 import { Database } from '@/types/database';
+import { ProfilePhotoImage } from './ProfilePhotoImage';
 
 type ProfilePhoto = Database['public']['Tables']['profile_photos']['Row'];
 
@@ -38,21 +38,9 @@ export function PhotoUploadModal({
   const [deleting, setDeleting] = useState<number | null>(null);
   const [photos, setPhotos] = useState<ProfilePhoto[]>(currentPhotos);
   const [uploadProgress, setUploadProgress] = useState<string | null>(null);
-  const [imageLoadStates, setImageLoadStates] = useState<{ [key: number]: 'loading' | 'loaded' | 'error' }>({});
-  const seenPhotoIds = useRef<Set<number>>(new Set());
 
   React.useEffect(() => {
     setPhotos(currentPhotos);
-    setImageLoadStates(prev => {
-      const newLoadStates = { ...prev };
-      currentPhotos.forEach(photo => {
-        if (!seenPhotoIds.current.has(photo.id)) {
-          newLoadStates[photo.id] = 'loading';
-          seenPhotoIds.current.add(photo.id);
-        }
-      });
-      return newLoadStates;
-    });
   }, [currentPhotos]);
 
   const requestPermissions = async () => {
@@ -71,7 +59,7 @@ export function PhotoUploadModal({
     return true;
   };
 
-  const pickImageFromCamera = async () => {
+  const pickImageFromCamera = async (replacingPhoto?: ProfilePhoto) => {
     const hasPermissions = await requestPermissions();
     if (!hasPermissions) return;
 
@@ -84,7 +72,7 @@ export function PhotoUploadModal({
       });
 
       if (!result.canceled && result.assets[0]) {
-        await uploadPhoto(result.assets[0]);
+        await uploadPhoto(result.assets[0], replacingPhoto);
       }
     } catch (error) {
       console.error('📸 PhotoUploadModal: Camera error:', error);
@@ -92,7 +80,7 @@ export function PhotoUploadModal({
     }
   };
 
-  const pickImageFromLibrary = async () => {
+  const pickImageFromLibrary = async (replacingPhoto?: ProfilePhoto) => {
     const hasPermissions = await requestPermissions();
     if (!hasPermissions) return;
 
@@ -105,7 +93,7 @@ export function PhotoUploadModal({
       });
 
       if (!result.canceled && result.assets[0]) {
-        await uploadPhoto(result.assets[0]);
+        await uploadPhoto(result.assets[0], replacingPhoto);
       }
     } catch (error) {
       console.error('📸 PhotoUploadModal: Library error:', error);
@@ -113,14 +101,18 @@ export function PhotoUploadModal({
     }
   };
 
-  const uploadPhoto = async (asset: ImagePicker.ImagePickerAsset) => {
-    if (photos.length >= 6) {
+  const uploadPhoto = async (
+    asset: ImagePicker.ImagePickerAsset,
+    replacingPhoto?: ProfilePhoto
+  ) => {
+    if (!replacingPhoto && photos.length >= 6) {
       Alert.alert('Limit Reached', 'You can upload up to 6 photos');
       return;
     }
 
+    let completed = false;
     setUploading(true);
-    setUploadProgress('Preparing image...');
+    setUploadProgress(replacingPhoto ? 'Replacing photo...' : 'Preparing image...');
 
     try {
       console.log('📸 PhotoUploadModal: Starting native-safe upload process', {
@@ -140,40 +132,61 @@ export function PhotoUploadModal({
         fileSize: asset.fileSize
       });
 
-      setUploadProgress('Uploading to server...');
+      setUploadProgress(replacingPhoto ? 'Uploading replacement...' : 'Uploading to server...');
 
-      const { photo, error } = await profileService.uploadPhoto(
-        profileId,
-        asset.uri,
-        mimeType,
-        photos.length
-      );
+      if (replacingPhoto) {
+        const { photos: updatedPhotos, error } = await profileService.replacePhoto(
+          profileId,
+          replacingPhoto.id,
+          asset.uri,
+          mimeType
+        );
 
-      if (error) {
-        console.error('📸 PhotoUploadModal: Upload failed', error);
-        Alert.alert('Upload Failed', error.message);
-      } else if (photo) {
-        console.log('📸 PhotoUploadModal: Upload successful', {
-          photoId: photo.id,
-          cleanUrl: photo.photo_url,
-          filePath: photo.file_path
-        });
-        setUploadProgress('Upload complete!');
+        if (updatedPhotos) {
+          setPhotos(updatedPhotos);
+          onPhotosUpdated(updatedPhotos);
+        }
 
-        const updatedPhotos = [...photos, photo];
-        setPhotos(updatedPhotos);
+        if (error) {
+          console.error('📸 PhotoUploadModal: Replacement failed', error);
+          Alert.alert('Replacement Incomplete', error.message);
+        } else if (updatedPhotos) {
+          completed = true;
+          setUploadProgress('Replacement complete!');
+        }
+      } else {
+        const { photo, error } = await profileService.uploadPhoto(
+          profileId,
+          asset.uri,
+          mimeType,
+          photos.length
+        );
 
-        setImageLoadStates(prev => ({
-          ...prev,
-          [photo.id]: 'loaded'
-        }));
-        seenPhotoIds.current.add(photo.id);
+        if (error) {
+          console.error('📸 PhotoUploadModal: Upload failed', error);
+          Alert.alert('Upload Failed', error.message);
+        } else if (photo) {
+          console.log('📸 PhotoUploadModal: Upload successful', {
+            photoId: photo.id,
+            cleanUrl: photo.photo_url,
+            filePath: photo.file_path
+          });
+          setUploadProgress('Upload complete!');
 
-        onPhotosUpdated(updatedPhotos);
+          const updatedPhotos = [...photos, photo].sort(
+            (a, b) =>
+              Number(b.is_primary) - Number(a.is_primary) ||
+              a.photo_order - b.photo_order ||
+              a.id - b.id
+          );
+          setPhotos(updatedPhotos);
+          onPhotosUpdated(updatedPhotos);
+          completed = true;
+        }
+      }
 
-        setTimeout(() => {
-          setUploadProgress(null);
-        }, 1000);
+      if (completed) {
+        setTimeout(() => setUploadProgress(null), 1200);
       }
     } catch (error) {
       console.error('📸 PhotoUploadModal: Upload error:', error);
@@ -181,7 +194,7 @@ export function PhotoUploadModal({
       Alert.alert('Upload Failed', `Failed to upload photo: ${errorMessage}`);
     } finally {
       setUploading(false);
-      if (!uploadProgress?.includes('complete')) {
+      if (!completed) {
         setUploadProgress(null);
       }
     }
@@ -205,31 +218,28 @@ export function PhotoUploadModal({
                 filePath: photo.file_path
               });
 
-              const { error } = await profileService.deletePhoto(String(photo.id));
+              const { photos: updatedPhotos, error } = await profileService.deletePhoto(String(photo.id));
+
+              if (updatedPhotos) {
+                setPhotos(updatedPhotos);
+                onPhotosUpdated(updatedPhotos);
+              }
 
               if (error) {
                 console.error('📸 PhotoUploadModal: Backend delete failed', error);
-                Alert.alert('Error', 'Failed to delete photo. Please try again.');
+                Alert.alert('Delete Incomplete', error.message);
                 return;
               }
 
               console.log('📸 PhotoUploadModal: Photo deleted from backend');
-
-              const updatedPhotos = photos.filter(p => p.id !== photo.id);
-              setPhotos(updatedPhotos);
-
-              setImageLoadStates(prev => {
-                const newStates = { ...prev };
-                delete newStates[photo.id];
-                return newStates;
-              });
-              seenPhotoIds.current.delete(photo.id);
-
-              onPhotosUpdated(updatedPhotos);
-
-              console.log('📸 PhotoUploadModal: Photo deleted successfully', {
-                remainingPhotos: updatedPhotos.length
-              });
+              if (!updatedPhotos) {
+                Alert.alert('Delete Incomplete', 'Photo was deleted, but the updated photo list could not be loaded.');
+              }
+              if (updatedPhotos) {
+                console.log('📸 PhotoUploadModal: Photo deleted successfully', {
+                  remainingPhotos: updatedPhotos.length
+                });
+              }
             } catch (error) {
               console.error('📸 PhotoUploadModal: Delete error:', error);
               Alert.alert('Error', 'Failed to delete photo');
@@ -242,14 +252,48 @@ export function PhotoUploadModal({
     );
   };
 
-  const showImagePickerOptions = () => {
+  const setPrimaryPhoto = (photo: ProfilePhoto) => {
+    if (photo.is_primary) return;
+
     Alert.alert(
-      'Add Photo',
-      'Choose how you want to add a photo',
+      'Set Primary Photo',
+      'Make this your main profile photo?',
       [
         { text: 'Cancel', style: 'cancel' },
-        { text: 'Take Photo', onPress: pickImageFromCamera },
-        { text: 'Choose from Library', onPress: pickImageFromLibrary },
+        {
+          text: 'Set as Primary',
+          onPress: async () => {
+            const orderedPhotos = [...photos];
+            const selectedIndex = orderedPhotos.findIndex(item => item.id === photo.id);
+            if (selectedIndex < 0) return;
+            orderedPhotos.splice(selectedIndex, 1);
+            orderedPhotos.unshift(photo);
+
+            const { photos: updatedPhotos, error } = await profileService.reorderPhotos(
+              profileId,
+              orderedPhotos.map(item => String(item.id))
+            );
+            if (error || !updatedPhotos) {
+              Alert.alert('Error', error?.message || 'Failed to set primary photo.');
+              return;
+            }
+
+            setPhotos(updatedPhotos);
+            onPhotosUpdated(updatedPhotos);
+          },
+        },
+      ]
+    );
+  };
+
+  const showImagePickerOptions = (replacingPhoto?: ProfilePhoto) => {
+    Alert.alert(
+      replacingPhoto ? 'Replace Photo' : 'Add Photo',
+      replacingPhoto ? 'Choose a replacement photo' : 'Choose how you want to add a photo',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Take Photo', onPress: () => pickImageFromCamera(replacingPhoto) },
+        { text: 'Choose from Library', onPress: () => pickImageFromLibrary(replacingPhoto) },
       ]
     );
   };
@@ -258,21 +302,6 @@ export function PhotoUploadModal({
     if (!uploading) {
       onClose();
     }
-  };
-
-  const handleImageLoad = (photoId: number) => {
-    setImageLoadStates(prev => ({
-      ...prev,
-      [photoId]: 'loaded'
-    }));
-  };
-
-  const handleImageError = (photoId: number) => {
-    console.error('📸 PhotoUploadModal: Image failed to load for photo ID:', photoId);
-    setImageLoadStates(prev => ({
-      ...prev,
-      [photoId]: 'error'
-    }));
   };
 
   return (
@@ -309,37 +338,29 @@ export function PhotoUploadModal({
 
           <View style={styles.photosGrid}>
             {photos.map((photo, index) => {
-              const loadState = imageLoadStates[photo.id] || 'loading';
-              const displayUrl = `${photo.photo_url}?cb=${photo.id}`;
               const isDeleting = deleting === photo.id;
 
               return (
                 <View key={photo.id} style={styles.photoContainer}>
                   <View style={styles.imageWrapper}>
-                    <Image
-                      source={{
-                        uri: displayUrl,
-                        cache: 'reload'
-                      }}
+                    <ProfilePhotoImage
+                      photoId={photo.id}
+                      photoUrl={photo.photo_url}
                       style={styles.photo}
-                      onLoad={() => handleImageLoad(photo.id)}
-                      onError={() => handleImageError(photo.id)}
                       resizeMode="cover"
-                    />
-
-                    {loadState === 'loading' && (
-                      <View style={styles.loadingOverlay}>
+                      loadingOverlay={
+                        <View style={styles.loadingOverlay}>
                         <ActivityIndicator size="large" color="#FF4458" />
                         <Text style={styles.loadingText}>Loading...</Text>
-                      </View>
-                    )}
-
-                    {loadState === 'error' && (
-                      <View style={styles.errorOverlay}>
+                        </View>
+                      }
+                      errorOverlay={
+                        <View style={styles.errorOverlay}>
                         <ImageIcon size={32} color="#999" />
                         <Text style={styles.errorText}>Failed to load</Text>
-                      </View>
-                    )}
+                        </View>
+                      }
+                    />
 
                     {isDeleting && (
                       <View style={styles.deletingOverlay}>
@@ -356,6 +377,25 @@ export function PhotoUploadModal({
                     <Trash2 size={16} color="white" />
                   </TouchableOpacity>
 
+                  <TouchableOpacity
+                    style={styles.replaceButton}
+                    onPress={() => showImagePickerOptions(photo)}
+                    disabled={uploading || isDeleting}
+                    accessibilityLabel="Replace photo">
+                    <RefreshCw size={15} color="white" />
+                  </TouchableOpacity>
+
+                  {!photo.is_primary && (
+                    <TouchableOpacity
+                      style={styles.setPrimaryButton}
+                      onPress={() => setPrimaryPhoto(photo)}
+                      disabled={uploading || isDeleting}
+                      accessibilityLabel="Set as primary photo">
+                      <Star size={14} color="white" />
+                      <Text style={styles.setPrimaryText}>Make primary</Text>
+                    </TouchableOpacity>
+                  )}
+
                   {index === 0 && (
                     <View style={styles.primaryBadge}>
                       <Text style={styles.primaryText}>Primary</Text>
@@ -368,7 +408,7 @@ export function PhotoUploadModal({
             {photos.length < 6 && (
               <TouchableOpacity
                 style={[styles.addPhotoButton, uploading && styles.addPhotoButtonDisabled]}
-                onPress={showImagePickerOptions}
+                onPress={() => showImagePickerOptions()}
                 disabled={uploading}>
                 {uploading ? (
                   <ActivityIndicator size="large" color="#FF4458" />
@@ -534,6 +574,34 @@ const styles = StyleSheet.create({
   },
   deleteButtonDisabled: {
     opacity: 0.5,
+  },
+  replaceButton: {
+    position: 'absolute',
+    top: 8,
+    left: 8,
+    backgroundColor: 'rgba(0,0,0,0.6)',
+    borderRadius: 12,
+    width: 24,
+    height: 24,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  setPrimaryButton: {
+    position: 'absolute',
+    bottom: 8,
+    right: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(0,0,0,0.65)',
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: 12,
+  },
+  setPrimaryText: {
+    color: 'white',
+    fontSize: 10,
+    fontFamily: 'Inter-SemiBold',
   },
   primaryBadge: {
     position: 'absolute',

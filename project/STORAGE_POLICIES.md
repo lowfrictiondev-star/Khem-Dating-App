@@ -1,198 +1,34 @@
-# Storage Policies Configuration
+# Profile photo Storage and database access
 
-This document outlines the Row Level Security (RLS) policies needed for Supabase Storage and the `profile_photos` table.
+This page describes the access model required by the client. It does not claim that every policy below has been inspected or applied in the live Supabase project. Verify the canonical project's policies in Supabase before changing them; avoid blindly creating duplicate policies.
 
-## Overview
+## Storage contract
 
-The app uses Supabase Storage to store profile photos. These policies ensure:
-- Users can only upload photos to their own folder
-- Photos are publicly viewable (for matching and profile viewing)
-- Users can delete their own photos
-- Database records match storage permissions
+- Bucket: `profile-photos`.
+- Object path: `{profileId}/{timestamp}_{random}.{extension}`.
+- Client upload/delete: authenticated user, restricted to their own profile folder.
+- Read: profile screens use Supabase public URLs, so public read must be intentionally enabled for this bucket or the client must be changed to use signed URLs.
+- Upload limit enforced in the app: 10 MB. Confirm the bucket's own size and MIME-type limits independently; the app can accept HEIC MIME types, so ensure configured bucket constraints match supported devices.
 
-## Configuration Steps
+Because public URLs are used, anyone who obtains a photo URL may be able to view that image. Do not describe the photos as private. If product policy requires private images, switch to signed URL delivery and update discovery rendering before tightening public read.
 
-### 1. Storage Bucket Setup
+## Database contract
 
-The `profile-photos` bucket should already exist. If not, create it via the Supabase Dashboard:
+`profile_photos` must permit the signed-in owner to read and insert their rows. The photo lifecycle migration invokes database operations as the caller (`SECURITY INVOKER`):
 
-1. Go to **Storage** in the Supabase Dashboard
-2. Create a new bucket named `profile-photos`
-3. Set it to **Public** (allows public read access)
+- `reorder_profile_photos(p_profile_id uuid, p_photo_ids bigint[])` updates owner photo order and primary state.
+- `delete_profile_photo(p_photo_id bigint)` deletes the selected owner row, compacts order, and promotes the first remaining photo.
 
-### 2. Storage RLS Policies
+The caller therefore also needs owner-scoped update/delete rights under the table's grants and RLS policies. Review the existing policy expressions and table schema before applying the migration. The functions check `auth.uid()` against the target profile, but that is not a substitute for reviewing the table's policies.
 
-Navigate to **Storage** → **profile-photos** → **Policies** in the Supabase Dashboard and apply these policies:
+## Verification steps
 
-#### Policy 1: Allow Users to Upload Own Photos
+1. In Supabase Dashboard, confirm the bucket name, public/private setting, size limit, allowed MIME types, and policies on `storage.objects`.
+2. Inspect RLS enabled state, grants, and policies for `profile_photos`; ensure writes cannot target another user's `profile_id`.
+3. Confirm the migration functions exist in the same project used by the app and that only the authenticated role can execute them.
+4. Test with two accounts: the owner can add, reorder, replace, and delete their own photos; the other account cannot mutate those records or Storage objects.
+5. Confirm an unauthenticated request to a public image URL returns an image only if public access is the intended design.
 
-```sql
-CREATE POLICY "Users can upload own photos"
-ON storage.objects
-FOR INSERT
-TO authenticated
-WITH CHECK (
-  bucket_id = 'profile-photos' AND
-  (storage.foldername(name))[1] = auth.uid()::text
-);
-```
+Keep Storage object paths and photo metadata consistent. If database deletion succeeds but Storage cleanup fails, the app now reports that partial failure; remove the orphaned object through an authorized cleanup process.
 
-**Purpose**: Allows authenticated users to upload photos, but only to a folder matching their user ID.
-
-#### Policy 2: Public Photo Access
-
-```sql
-CREATE POLICY "Public photo access"
-ON storage.objects
-FOR SELECT
-TO public
-USING (bucket_id = 'profile-photos');
-```
-
-**Purpose**: Allows anyone (including unauthenticated users) to view photos. This is necessary for the matching and discovery features.
-
-#### Policy 3: Allow Users to Delete Own Photos
-
-```sql
-CREATE POLICY "Users can delete own photos"
-ON storage.objects
-FOR DELETE
-TO authenticated
-USING (
-  bucket_id = 'profile-photos' AND
-  (storage.foldername(name))[1] = auth.uid()::text
-);
-```
-
-**Purpose**: Allows users to delete only their own photos from storage.
-
-### 3. Profile Photos Table RLS
-
-Navigate to **Database** → **profile_photos** → **Policies** and apply these policies:
-
-#### Policy 1: Users Can Manage Own Photos
-
-```sql
-CREATE POLICY "Users can manage own photos"
-ON profile_photos
-FOR ALL
-TO authenticated
-USING (profile_id = auth.uid())
-WITH CHECK (profile_id = auth.uid());
-```
-
-**Purpose**: Allows users full access (SELECT, INSERT, UPDATE, DELETE) to their own photo records.
-
-#### Policy 2: Public Can View Photos
-
-```sql
-CREATE POLICY "Public can view photos"
-ON profile_photos
-FOR SELECT
-TO public
-USING (true);
-```
-
-**Purpose**: Allows anyone to view photo records. This is necessary for displaying photos during profile browsing and matching.
-
-### 4. Enable RLS
-
-Ensure RLS is enabled on the `profile_photos` table:
-
-```sql
-ALTER TABLE profile_photos ENABLE ROW LEVEL SECURITY;
-```
-
-## File Storage Structure
-
-Photos are stored with the following path structure:
-
-```
-profile-photos/
-├── {user_id_1}/
-│   ├── {timestamp}_{random}.jpg
-│   └── {timestamp}_{random}.jpg
-├── {user_id_2}/
-│   └── {timestamp}_{random}.jpg
-└── ...
-```
-
-Example: `profile-photos/6425f507-5519-47f8-be1a-527454ecdf99/1705345678123_abc123.jpg`
-
-## Security Considerations
-
-1. **User ID Folder Isolation**: Photos are organized by user ID, and policies enforce that users can only write to their own folder.
-
-2. **Public Read Access**: Photos are publicly readable, which is intentional for a dating app where profiles need to be discoverable.
-
-3. **Authenticated Write Access**: Only authenticated users can upload or delete photos, and only for their own profile.
-
-4. **URL Security**: Photo URLs include cache-busting parameters (`?t=timestamp&v=randomId`) to prevent caching issues.
-
-## Troubleshooting
-
-### Upload Fails with "Permission Denied"
-
-**Cause**: Storage policies are not configured correctly.
-
-**Solution**:
-1. Check that the `profile-photos` bucket exists and is set to Public
-2. Verify the INSERT policy is applied to `storage.objects`
-3. Ensure the user is authenticated (`auth.uid()` returns a value)
-
-### Photos Don't Display (Placeholder Squares)
-
-**Cause**: Public read policy is missing or photos aren't publicly accessible.
-
-**Solution**:
-1. Verify the SELECT policy on `storage.objects` allows public access
-2. Check that the bucket is set to Public
-3. Ensure the photo URL is correct and accessible
-
-### Can't Delete Photos
-
-**Cause**: DELETE policy is missing or incorrect.
-
-**Solution**:
-1. Verify the DELETE policy on `storage.objects` is applied
-2. Check that the policy correctly validates the user owns the folder
-
-## Testing Policies
-
-You can test these policies using the Supabase Dashboard:
-
-1. **Test Upload**: Try uploading a file via the Storage interface
-2. **Test Read**: Open the photo URL in an incognito browser window
-3. **Test Delete**: Try deleting a photo via the Storage interface
-
-Or test programmatically:
-
-```typescript
-// Test upload
-const { data, error } = await supabase.storage
-  .from('profile-photos')
-  .upload(`${userId}/test.jpg`, file);
-
-// Test read (should work even without auth)
-const { data: publicUrl } = supabase.storage
-  .from('profile-photos')
-  .getPublicUrl(`${userId}/test.jpg`);
-
-// Test delete
-const { error: deleteError } = await supabase.storage
-  .from('profile-photos')
-  .remove([`${userId}/test.jpg`]);
-```
-
-## Additional Notes
-
-- All storage operations are logged for debugging purposes (see `RemoteLoggingService`)
-- Photo uploads include retry logic to handle CDN propagation delays
-- The app automatically validates that uploaded photos are accessible before recording them in the database
-- If a database insert fails after upload, the storage file is automatically cleaned up
-
-## Related Files
-
-- `services/ProfileService.ts` - Contains photo upload/delete logic
-- `components/PhotoManager.tsx` - UI component for managing photos
-- `services/RemoteLoggingService.ts` - Logs upload/download operations
+See [photo lifecycle](./photo-upload-fix.md) for client flow and acceptance checks.

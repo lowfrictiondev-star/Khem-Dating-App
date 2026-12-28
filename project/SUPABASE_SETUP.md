@@ -1,147 +1,47 @@
-# Supabase Setup Guide for Khem Dating App
+# Supabase client setup
 
-## Current Status
+## App configuration
 
-✅ **Database Schema**: Fully created with all tables for proximity-based dating
-✅ **Storage Bucket**: `profile-photos` bucket created with proper policies
-✅ **RLS Policies**: All tables have Row Level Security enabled
-✅ **Photo Upload Fix**: Enhanced with cache-busting and retry mechanisms
+The Expo app's Supabase client reads:
 
-## Database Tables Created
+- `EXPO_PUBLIC_SUPABASE_URL`
+- `EXPO_PUBLIC_SUPABASE_ANON_KEY`
 
-1. **profiles** - User profile information with location data (GPS coordinates)
-2. **profile_photos** - User photos stored in Supabase Storage
-3. **proximity_encounters** - Records of users being physically near each other (GPS/Bluetooth)
-4. **match_scores** - Compatibility scores weighted by proximity
-5. **user_interactions** - Swipe actions (like, pass, super_like)
-6. **matches** - Mutual matches between users
-7. **blocks** - Blocked users
-8. **reports** - User reports for moderation
-9. **conversations** - Chat conversations between matched users
-10. **messages** - Individual messages within conversations
-11. **private_zones** - Geofenced areas (home/work) for privacy
-12. **dating_preferences** - User preferences (weighted lower than proximity)
-13. **notification_settings** - Push notification preferences
-14. **privacy_settings** - Privacy controls
+`app.config.js` loads local `.env` values. The `EXPO_PUBLIC_*` variables are included in the client bundle; use only the Supabase public/publishable client key. Never put a `service_role` key in app code, `.env` used by the app, `eas.json`, or a client-facing EAS environment.
 
-## Environment Configuration
+For local development, create `project/.env` (do not commit it) with:
 
-The app is configured to read Supabase credentials from environment variables.
+```dotenv
+EXPO_PUBLIC_SUPABASE_URL=https://your-project-id.supabase.co
+EXPO_PUBLIC_SUPABASE_ANON_KEY=your-public-client-key
+```
 
-### Current Configuration Files:
+The EAS `development`, `preview`, and `production` profiles currently define those same public values as the local `.env`. This alignment was checked without printing the values. If the intended Supabase project changes, update `.env` and all build profiles together, then verify again without logging credentials.
 
-1. **`.env`** - Contains placeholder values (not tracked in git)
-2. **`lib/supabase.ts`** - Reads from `process.env.EXPO_PUBLIC_SUPABASE_URL` and `process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY`
-3. **`app.json`** - No longer contains hardcoded credentials
+## Current backend boundary
 
-### How to Configure:
+The repository does not contain a complete, authoritative schema history for the live database. Treat the Supabase Dashboard/project as the source of truth for existing tables, bucket settings, policies, and deployed functions. Do not rely on older docs claiming that all tables, RLS rules, proximity functions, or Storage policies were verified.
 
-The Bolt environment automatically provides Supabase credentials. Your app will automatically connect to the Supabase database provisioned for this project.
+For profile photos, the app expects:
 
-If you need to manually configure credentials:
+- `profiles` and `profile_photos` tables with the columns used by `ProfileService`;
+- the `profile-photos` Storage bucket with access policies appropriate to public URL delivery;
+- owner-scoped table/storage permissions;
+- the photo lifecycle SQL functions from the checked-in migration.
 
-1. Get your Supabase project URL and anon key from the Supabase dashboard
-2. Update the `.env` file:
-   ```
-   EXPO_PUBLIC_SUPABASE_URL=https://your-project.supabase.co
-   EXPO_PUBLIC_SUPABASE_ANON_KEY=your-anon-key-here
-   ```
+The migration `supabase/migrations/20261227190000_profile_photo_lifecycle.sql` has not been deployed as part of this work. Review its assumptions against the live schema and RLS before applying it. See [photo lifecycle](./photo-upload-fix.md) and [Storage policy requirements](./STORAGE_POLICIES.md).
 
-## Storage Bucket Configuration
+## EAS build commands
 
-The `profile-photos` bucket is configured with:
+Use the profile that matches the required artifact:
 
-- **Public Access**: Yes (required for displaying photos in app)
-- **File Size Limit**: 10MB
-- **Allowed MIME Types**: image/jpeg, image/png, image/webp, image/gif
-- **Folder Structure**: `{profile_id}/{timestamp}_{random}.{ext}`
+```powershell
+npx eas-cli@latest build --platform android --profile development
+npx eas-cli@latest build --platform android --profile preview
+npx eas-cli@latest build --platform android --profile production
+npx eas-cli@latest build --platform ios --profile development
+npx eas-cli@latest build --platform ios --profile preview
+npx eas-cli@latest build --platform ios --profile production
+```
 
-### Storage Policies:
-
-- ✅ Public can view all photos (for matching interface)
-- ✅ Users can only upload to their own folder (/{profile_id}/)
-- ✅ Users can only update/delete their own photos
-- ✅ Organized by profile ID for security
-
-## Photo Upload Bug Fix
-
-The following enhancements were made to fix the placeholder squares issue:
-
-1. **Universal Cache-Busting**: All platforms get cache parameters to prevent stale loads
-2. **Enhanced URL Verification**: Uses GET requests with actual blob validation
-3. **Progressive Retries**: Up to 5 retry attempts with increasing delays
-4. **Fail-Fast Behavior**: Upload fails if image URL isn't accessible
-5. **Automatic Retry in UI**: Image components retry failed loads once after 2 seconds
-6. **No-Cache Upload**: Storage uploads use `cacheControl: 'no-cache'`
-
-## Proximity Matching Algorithm
-
-The app's unique value proposition is **proximity-based matching**:
-
-### Primary Factors (High Weight):
-- **GPS Proximity**: Closer distance = higher score (100 pts for <10m, 0 pts at 1000m)
-- **Duration**: Time spent near each other (100 pts for >1 hour total)
-- **Frequency**: Number of different days encountered (100 pts for 10+ days)
-
-### Secondary Factors (Lower Weight):
-- Interest compatibility
-- Physical preferences (height, body type)
-- Relationship goals
-- Lifestyle preferences (smoking, drinking)
-
-## Database Functions
-
-### Proximity Scoring:
-- `calculate_distance_meters(lat1, lon1, lat2, lon2)` - Haversine distance calculation
-- `calculate_proximity_score(profile_id_1, profile_id_2)` - Returns proximity, duration, frequency scores
-
-### Privacy:
-- `check_private_zone(profile_id, latitude, longitude)` - Checks if coordinates fall within user's geofenced areas
-
-### Automation:
-- `check_and_create_match()` - Automatically creates matches on mutual likes
-- `update_conversation_last_message()` - Updates conversation timestamps
-- `update_updated_at_column()` - Maintains updated_at timestamps
-
-## Security Features
-
-1. **Row Level Security (RLS)**: All tables have RLS enabled
-2. **Private Zones**: Users can geofence home/work to prevent location sharing
-3. **Storage Policies**: Users can only access their own uploaded files
-4. **Blocks & Reports**: Users can block/report inappropriate profiles
-5. **Authentication Required**: All operations require authenticated users
-
-## Verification Steps
-
-To verify the setup is working:
-
-1. **Database Connection**: The app automatically connects on launch
-2. **User Sign-Up**: Creates profile record in profiles table
-3. **Photo Upload**:
-   - Uploads file to `profile-photos/{profile_id}/` bucket
-   - Verifies URL is accessible before saving to database
-   - Returns photo with cache-busting parameters
-4. **Photo Display**:
-   - Images load with proper cache headers
-   - Automatic retry on failed loads
-   - Loading states and error states display properly
-5. **RLS Testing**: Users can only see their own data and matched profiles
-
-## Next Steps
-
-1. **Test Authentication**: Sign up a new user and verify profile creation
-2. **Test Photo Upload**: Upload a profile photo and verify it renders without placeholders
-3. **Test Proximity**: Record proximity encounters and verify match score calculation
-4. **Test Matching**: Create mutual likes and verify automatic match creation
-5. **Test Messaging**: Send messages between matched users
-6. **Test Privacy**: Create private zones and verify geofencing works
-7. **Test Storage**: Verify photos are stored with correct permissions
-
-## Technical Notes
-
-- All migrations are applied directly to the Supabase database
-- No local migration files are tracked (migrations are managed via Supabase)
-- The app uses `@supabase/supabase-js` v2 client
-- Storage bucket uses public URLs for CDN delivery
-- All timestamps use `timestamptz` for timezone support
-- Geographic coordinates use `decimal(10,8)` for lat and `decimal(11,8)` for lng
+The iOS development profile is configured for a simulator; preview and production are device/release-oriented. Apple signing and App Store Connect placeholders in `eas.json` still need real project-owned values before submission. See [build guide](./build-guide.md).
