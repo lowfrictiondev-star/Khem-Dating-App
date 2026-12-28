@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useCallback } from 'react';
 import {
   View,
   Text,
@@ -7,120 +7,393 @@ import {
   TouchableOpacity,
   Image,
   Modal,
-  Platform,
+  RefreshControl,
+  ActivityIndicator,
+  Alert,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useFocusEffect } from 'expo-router';
 import { MatchCard } from '@/components/MatchCard';
-import { mockUsers } from '@/data/mockUsers';
-import { Match } from '@/types/User';
-import { useProximityMatching } from '@/hooks/useProximityMatching';
-import { Heart, Users } from 'lucide-react-native';
+import { Match, User } from '@/types/User';
+import { useAuth } from '@/hooks/useAuth';
+import { useProximityMatching, ProximityMatch } from '@/hooks/useProximityMatching';
+import { matchingService } from '@/services/MatchingService';
+import { Heart, Users, Bluetooth, MapPin, Star, X } from 'lucide-react-native';
 import { colors } from '@/theme/colors';
 
-// Mock matches data
-const mockMatches: Match[] = __DEV__ && Platform.OS !== 'web' ? [
-  {
-    id: '1',
-    user: mockUsers[0],
-    matchedAt: new Date(Date.now() - 2 * 60 * 60 * 1000), // 2 hours ago
-  },
-  {
-    id: '2',
-    user: mockUsers[1],
-    matchedAt: new Date(Date.now() - 24 * 60 * 60 * 1000), // 1 day ago
-  },
-  {
-    id: '3',
-    user: mockUsers[2],
-    matchedAt: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000), // 3 days ago
-  },
-] : [];
+interface ProfilePhotoRow {
+  id?: number;
+  photo_url?: string;
+  is_primary?: boolean;
+  photo_order?: number;
+}
+
+type InteractionAction = 'like' | 'super_like' | 'pass';
+
+function mapProfileToUser(profile: any): User {
+  const rawPhotos: ProfilePhotoRow[] = Array.isArray(profile.profile_photos)
+    ? profile.profile_photos
+    : [];
+
+  const photoUrls = [...rawPhotos]
+    .sort(
+      (a, b) =>
+        Number(Boolean(b.is_primary)) - Number(Boolean(a.is_primary)) ||
+        (a.photo_order ?? 0) - (b.photo_order ?? 0) ||
+        (a.id ?? 0) - (b.id ?? 0)
+    )
+    .map(photo => photo.photo_url)
+    .filter((url): url is string => Boolean(url));
+
+  const fallbackPhotos = Array.isArray(profile.photos)
+    ? profile.photos
+        .map((photo: string | ProfilePhotoRow) =>
+          typeof photo === 'string' ? photo : photo?.photo_url
+        )
+        .filter((url: string | undefined): url is string => Boolean(url))
+    : [];
+
+  return {
+    ...profile,
+    id: profile.id,
+    name: profile.name || profile.full_name || profile.display_name || 'Khem User',
+    age: typeof profile.age === 'number' ? profile.age : 0,
+    bio: profile.bio || '',
+    photos: photoUrls.length > 0 ? photoUrls : fallbackPhotos,
+    interests: Array.isArray(profile.interests) ? profile.interests : [],
+    location: profile.location_name || profile.location || '',
+  } as unknown as User;
+}
 
 export default function MatchesScreen() {
+  const { user } = useAuth();
+  const { proximityMatches, updateProximityMatches } = useProximityMatching();
+
+  const [matches, setMatches] = useState<Match[]>([]);
+  const [interactionsByProfile, setInteractionsByProfile] = useState<Record<string, string>>({});
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [submittingAction, setSubmittingAction] = useState<InteractionAction | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [selectedMatch, setSelectedMatch] = useState<Match | null>(null);
-  const { proximityMatches } = useProximityMatching();
+
+  const loadMatches = useCallback(async () => {
+    if (!user?.id) {
+      setMatches([]);
+      setInteractionsByProfile({});
+      setErrorMessage(null);
+      setLoading(false);
+      return;
+    }
+
+    try {
+      setErrorMessage(null);
+      const [{ matches: rawMatches, error }, interactionsResult] = await Promise.all([
+        matchingService.getMatches(user.id),
+        matchingService.getInteractionHistory(user.id),
+        updateProximityMatches(),
+      ]);
+
+      if (interactionsResult.error) {
+        console.error('Failed to load interaction history:', interactionsResult.error.message);
+      } else {
+        const nextMap: Record<string, string> = {};
+        // Results are ordered newest-first, so keep the first entry per profile
+        for (const interaction of interactionsResult.interactions) {
+          if (
+            interaction.to_profile_id &&
+            interaction.interaction_type &&
+            !(interaction.to_profile_id in nextMap)
+          ) {
+            nextMap[interaction.to_profile_id] = interaction.interaction_type;
+          }
+        }
+        setInteractionsByProfile(nextMap);
+      }
+
+      if (error) {
+        console.error('Failed to load matches:', error.message);
+        setErrorMessage('Could not load matches right now.');
+        setMatches([]);
+        return;
+      }
+
+      const mapped: Match[] = rawMatches
+        .filter(row => Boolean(row.otherProfile))
+        .map(row => ({
+          id: row.id,
+          user: mapProfileToUser(row.otherProfile),
+          matchedAt: row.matched_at ? new Date(row.matched_at) : new Date(),
+        }));
+
+      setMatches(mapped);
+    } catch (err) {
+      console.error('Failed to load matches:', err);
+      setErrorMessage('Could not load matches right now.');
+    } finally {
+      setLoading(false);
+    }
+  }, [user?.id, updateProximityMatches]);
+
+  useFocusEffect(
+    useCallback(() => {
+      loadMatches();
+    }, [loadMatches])
+  );
+
+  const handleRefresh = useCallback(async () => {
+    setRefreshing(true);
+    await loadMatches();
+    setRefreshing(false);
+  }, [loadMatches]);
 
   const handleMatchPress = (match: Match) => {
     setSelectedMatch(match);
+  };
+
+  const handleProximityPress = (pm: ProximityMatch) => {
+    setSelectedMatch({
+      id: `proximity-${pm.id}`,
+      user: pm,
+      matchedAt: pm.proximityScore.lastEncounter,
+    });
+  };
+
+  const handleInteraction = async (
+    targetProfileId: string,
+    targetName: string,
+    action: InteractionAction
+  ) => {
+    if (!user?.id || submittingAction) return;
+
+    setSubmittingAction(action);
+    try {
+      const result =
+        action === 'like'
+          ? await matchingService.likeProfile(user.id, targetProfileId)
+          : action === 'super_like'
+            ? await matchingService.superLikeProfile(user.id, targetProfileId)
+            : { ...(await matchingService.passProfile(user.id, targetProfileId)), match: null };
+
+      if (result.error) {
+        const pgCode = (result.error as { code?: string }).code;
+        if (pgCode === '23505') {
+          await loadMatches();
+          Alert.alert('Already responded', `You already interacted with ${targetName}.`);
+          return;
+        }
+        console.error(`Failed to ${action} profile:`, result.error.message);
+        Alert.alert('Action failed', result.error.message || 'Please try again.');
+        return;
+      }
+
+      setInteractionsByProfile(prev => ({
+        ...prev,
+        [targetProfileId]: action,
+      }));
+
+      if (action === 'pass') {
+        setSelectedMatch(null);
+        return;
+      }
+
+      if (result.match) {
+        await loadMatches();
+        setSelectedMatch(null);
+        Alert.alert("It's a Match!", `You and ${targetName} liked each other.`);
+      } else {
+        Alert.alert(
+          action === 'super_like' ? 'Super Like sent!' : 'Like sent!',
+          `If ${targetName} likes you back, you'll match right away.`
+        );
+      }
+    } catch (err) {
+      console.error(`Failed to ${action} profile:`, err);
+      Alert.alert('Action failed', 'Please try again.');
+    } finally {
+      setSubmittingAction(null);
+    }
   };
 
   const selectedProximityMatch = selectedMatch
     ? proximityMatches.find(match => match.id === selectedMatch.user.id)
     : undefined;
 
+  const isSelectedAlreadyMatched = selectedMatch
+    ? matches.some(match => match.user.id === selectedMatch.user.id)
+    : false;
+
+  const selectedInteraction = selectedProximityMatch
+    ? interactionsByProfile[selectedProximityMatch.id]
+    : undefined;
+
+  const hasAnyItems = matches.length > 0 || proximityMatches.length > 0;
+
   return (
-    <LinearGradient
-      colors={colors.gradient.hero}
-      style={styles.container}>
+    <LinearGradient colors={colors.gradient.hero} style={styles.container}>
       <SafeAreaView style={styles.container}>
         <View style={styles.header}>
           <Text style={styles.title}>Matches</Text>
           <View style={styles.statsContainer}>
             <View style={styles.statItem}>
               <Heart size={16} color="white" />
-              <Text style={styles.statText}>{mockMatches.length} matches</Text>
+              <Text style={styles.statText}>
+                {matches.length} {matches.length === 1 ? 'match' : 'matches'}
+              </Text>
             </View>
+            {proximityMatches.length > 0 && (
+              <View style={[styles.statItem, styles.nearbyStatItem]}>
+                <Bluetooth size={14} color="white" />
+                <Text style={styles.statText}>
+                  {proximityMatches.length} nearby
+                </Text>
+              </View>
+            )}
           </View>
         </View>
 
-        <ScrollView style={styles.content} showsVerticalScrollIndicator={false}>
-          {__DEV__ && Platform.OS !== 'web' && (
-            <Text style={styles.demoNotice}>
-              Sample matches and encounter details for preview only.
-            </Text>
-          )}
-          {/* New Matches Section */}
-          <View style={styles.section}>
-            <Text style={styles.sectionTitle}>New Matches</Text>
-            <ScrollView 
-              horizontal 
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.matchesRow}>
-              {mockMatches.map((match) => (
-                <MatchCard
-                  key={match.id}
-                  match={match}
-                  onPress={() => handleMatchPress(match)}
-                />
-              ))}
-            </ScrollView>
-          </View>
-
-          {/* Messages Section */}
-          <View style={styles.section}>
-            <Text style={styles.sectionTitle}>Messages</Text>
-            <View style={styles.messagesContainer}>
-              {mockMatches.map((match) => (
-                <TouchableOpacity
-                  key={match.id}
-                  style={styles.messageRow}
-                  onPress={() => handleMatchPress(match)}>
-                  <Image source={{ uri: match.user.photos[0] }} style={styles.avatar} />
-                  <View style={styles.messageContent}>
-                    <Text style={styles.messageName}>{match.user.name}</Text>
-                    <Text style={styles.messagePreview}>
-                      Say hello to your new match! 👋
-                    </Text>
-                  </View>
-                  <View style={styles.messageTime}>
-                    <Text style={styles.timeText}>2h</Text>
-                    <View style={styles.unreadDot} />
-                  </View>
-                </TouchableOpacity>
-              ))}
+        <ScrollView
+          style={styles.content}
+          showsVerticalScrollIndicator={false}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={handleRefresh}
+              tintColor={colors.accent}
+            />
+          }>
+          {loading ? (
+            <View style={styles.loadingState}>
+              <ActivityIndicator size="large" color={colors.accent} />
             </View>
-          </View>
+          ) : (
+            <>
+              {errorMessage && (
+                <Text style={styles.errorText}>{errorMessage}</Text>
+              )}
 
-          {/* Empty State for no matches */}
-          {mockMatches.length === 0 && (
-            <View style={styles.emptyState}>
-              <Users size={64} color="rgba(255,255,255,0.6)" />
-              <Text style={styles.emptyTitle}>No matches yet</Text>
-              <Text style={styles.emptySubtext}>
-                Keep swiping to find your perfect match!
-              </Text>
-            </View>
+              {/* Live Proximity Encounters Section */}
+              {proximityMatches.length > 0 && (
+                <View style={styles.section}>
+                  <Text style={styles.sectionTitle}>Nearby Crossed Paths</Text>
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={styles.matchesRow}>
+                    {proximityMatches.map(pm => {
+                      const avatarUri = pm.photos?.[0];
+                      const initial = (pm.name || 'K').charAt(0).toUpperCase();
+                      return (
+                        <TouchableOpacity
+                          key={pm.id}
+                          style={styles.nearbyCard}
+                          onPress={() => handleProximityPress(pm)}>
+                          {avatarUri ? (
+                            <Image
+                              source={{ uri: avatarUri }}
+                              style={styles.nearbyAvatar}
+                            />
+                          ) : (
+                            <View style={[styles.nearbyAvatar, styles.avatarPlaceholder]}>
+                              <Text style={styles.avatarInitial}>{initial}</Text>
+                            </View>
+                          )}
+                          <Text style={styles.nearbyName} numberOfLines={1}>
+                            {pm.name}
+                          </Text>
+                          <View style={styles.nearbyMethodRow}>
+                            {pm.encounterMethod === 'bluetooth' ? (
+                              <Bluetooth size={12} color={colors.accent} />
+                            ) : (
+                              <MapPin size={12} color={colors.accent} />
+                            )}
+                            <Text style={styles.nearbyMeta}>
+                              {formatRelativeTime(pm.proximityScore.lastEncounter)}
+                            </Text>
+                          </View>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </ScrollView>
+                </View>
+              )}
+
+              {/* Mutual Matches Section */}
+              {matches.length > 0 && (
+                <>
+                  <View style={styles.section}>
+                    <Text style={styles.sectionTitle}>New Matches</Text>
+                    <ScrollView
+                      horizontal
+                      showsHorizontalScrollIndicator={false}
+                      contentContainerStyle={styles.matchesRow}>
+                      {matches.map(match => (
+                        <MatchCard
+                          key={match.id}
+                          match={match}
+                          onPress={() => handleMatchPress(match)}
+                        />
+                      ))}
+                    </ScrollView>
+                  </View>
+
+                  <View style={styles.section}>
+                    <Text style={styles.sectionTitle}>Messages</Text>
+                    <View style={styles.messagesContainer}>
+                      {matches.map(match => {
+                        const avatarUri = match.user.photos?.[0];
+                        const initial = (match.user.name || 'K').charAt(0).toUpperCase();
+                        return (
+                          <TouchableOpacity
+                            key={match.id}
+                            style={styles.messageRow}
+                            onPress={() => handleMatchPress(match)}>
+                            {avatarUri ? (
+                              <Image source={{ uri: avatarUri }} style={styles.avatar} />
+                            ) : (
+                              <View style={[styles.avatar, styles.avatarPlaceholder]}>
+                                <Text style={styles.avatarInitial}>{initial}</Text>
+                              </View>
+                            )}
+                            <View style={styles.messageContent}>
+                              <Text style={styles.messageName}>{match.user.name}</Text>
+                              <Text style={styles.messagePreview}>
+                                Say hello to your new match!
+                              </Text>
+                            </View>
+                            <View style={styles.messageTime}>
+                              <Text style={styles.timeText}>
+                                {formatRelativeTime(match.matchedAt)}
+                              </Text>
+                              <View style={styles.unreadDot} />
+                            </View>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  </View>
+                </>
+              )}
+
+              {!hasAnyItems && !errorMessage && (
+                <View style={styles.emptyState}>
+                  <Users size={64} color="#bbb" />
+                  <Text style={styles.emptyTitle}>No matches yet</Text>
+                  <Text style={styles.emptySubtext}>
+                    Keep exploring nearby to cross paths and match!
+                  </Text>
+                </View>
+              )}
+
+              {matches.length === 0 && proximityMatches.length > 0 && (
+                <View style={styles.hintBox}>
+                  <Text style={styles.hintText}>
+                    Tap someone in Nearby Crossed Paths to view details and send a like.
+                  </Text>
+                </View>
+              )}
+            </>
           )}
         </ScrollView>
 
@@ -136,37 +409,149 @@ export default function MatchesScreen() {
                 onPress={() => setSelectedMatch(null)}>
                 <Text style={styles.modalCloseText}>Close</Text>
               </TouchableOpacity>
-              <Text style={styles.encounterTitle}>Shared encounter details</Text>
-              {selectedProximityMatch?.proximityScore.lastVenue ? (
+              <Text style={styles.encounterTitle}>
+                {selectedMatch?.user.name
+                  ? `${selectedMatch.user.name} — Encounter details`
+                  : 'Shared encounter details'}
+              </Text>
+              {selectedProximityMatch ? (
                 <>
-                  {__DEV__ && Platform.OS !== 'web' && <Text style={styles.demoNote}>Sample data for preview</Text>}
-                  <Text style={styles.venueName}>
-                    {selectedProximityMatch.proximityScore.lastVenue.name}
-                  </Text>
-                  <Text style={styles.venueAddress}>
-                    {selectedProximityMatch.proximityScore.lastVenue.address},{' '}
-                    {selectedProximityMatch.proximityScore.lastVenue.city}
-                  </Text>
-                  <Text style={styles.encounterMetric}>
-                    Estimated distance: {getDistanceRange(selectedProximityMatch.proximityScore.averageDistance)}
-                  </Text>
-                  <Text style={styles.encounterMetric}>
-                    Time nearby: {formatDuration(selectedProximityMatch.proximityScore.lastEncounterDuration)}
-                  </Text>
-                  <Text style={styles.encounterMetric}>
-                    Most recent: {selectedProximityMatch.proximityScore.lastEncounter.toLocaleDateString()}
-                  </Text>
-                  {selectedProximityMatch.proximityScore.sharedLocations.map(location => (
-                    <View key={location.venueId} style={styles.sharedLocation}>
-                      <Text style={styles.venueName}>{location.venue.name}</Text>
+                  {selectedProximityMatch.proximityScore.lastVenue && (
+                    <>
+                      <Text style={styles.venueName}>
+                        {selectedProximityMatch.proximityScore.lastVenue.name}
+                      </Text>
                       <Text style={styles.venueAddress}>
-                        {location.venue.address}, {location.venue.city}
+                        {selectedProximityMatch.proximityScore.lastVenue.address},{' '}
+                        {selectedProximityMatch.proximityScore.lastVenue.city}
                       </Text>
-                      <Text style={styles.encounterMetric}>
-                        {location.visitCount} shared visits
-                      </Text>
-                    </View>
-                  ))}
+                    </>
+                  )}
+                  <Text style={styles.encounterMetric}>
+                    Detection method:{' '}
+                    {selectedProximityMatch.encounterMethod.toUpperCase()}
+                  </Text>
+                  <Text style={styles.encounterMetric}>
+                    Encounters logged:{' '}
+                    {selectedProximityMatch.proximityScore.totalEncounters}
+                  </Text>
+                  <Text style={styles.encounterMetric}>
+                    Estimated distance:{' '}
+                    {getDistanceRange(
+                      selectedProximityMatch.proximityScore.averageDistance
+                    )}
+                  </Text>
+                  <Text style={styles.encounterMetric}>
+                    Time nearby:{' '}
+                    {formatDuration(
+                      selectedProximityMatch.proximityScore.lastEncounterDuration
+                    )}
+                  </Text>
+                  <Text style={styles.encounterMetric}>
+                    Most recent:{' '}
+                    {selectedProximityMatch.proximityScore.lastEncounter.toLocaleString()}
+                  </Text>
+                  {(selectedProximityMatch.proximityScore.sharedLocations || []).map(
+                    location => (
+                      <View key={location.venueId} style={styles.sharedLocation}>
+                        <Text style={styles.venueName}>{location.venue.name}</Text>
+                        <Text style={styles.venueAddress}>
+                          {location.venue.address}, {location.venue.city}
+                        </Text>
+                        <Text style={styles.encounterMetric}>
+                          {location.visitCount} shared visits
+                        </Text>
+                      </View>
+                    )
+                  )}
+
+                  <View style={styles.actionSection}>
+                    {isSelectedAlreadyMatched ? (
+                      <View style={styles.statusBanner}>
+                        <Heart size={16} color={colors.accent} fill={colors.accent} />
+                        <Text style={styles.statusBannerText}>
+                          You and {selectedProximityMatch.name} are matched!
+                        </Text>
+                      </View>
+                    ) : selectedInteraction === 'like' ||
+                      selectedInteraction === 'super_like' ? (
+                      <View style={styles.statusBanner}>
+                        <Heart size={16} color={colors.accent} />
+                        <Text style={styles.statusBannerText}>
+                          You {selectedInteraction === 'super_like' ? 'super-liked' : 'liked'}{' '}
+                          {selectedProximityMatch.name} — waiting for them to like you back.
+                        </Text>
+                      </View>
+                    ) : selectedInteraction === 'pass' ? (
+                      <View style={styles.statusBanner}>
+                        <Text style={styles.statusBannerText}>
+                          You passed on {selectedProximityMatch.name}.
+                        </Text>
+                      </View>
+                    ) : (
+                      <View style={styles.actionRow}>
+                        <TouchableOpacity
+                          style={[styles.actionButton, styles.passButton]}
+                          disabled={submittingAction !== null}
+                          onPress={() =>
+                            handleInteraction(
+                              selectedProximityMatch.id,
+                              selectedProximityMatch.name,
+                              'pass'
+                            )
+                          }>
+                          {submittingAction === 'pass' ? (
+                            <ActivityIndicator size="small" color="#666" />
+                          ) : (
+                            <>
+                              <X size={18} color="#666" />
+                              <Text style={styles.passButtonText}>Pass</Text>
+                            </>
+                          )}
+                        </TouchableOpacity>
+
+                        <TouchableOpacity
+                          style={[styles.actionButton, styles.superLikeButton]}
+                          disabled={submittingAction !== null}
+                          onPress={() =>
+                            handleInteraction(
+                              selectedProximityMatch.id,
+                              selectedProximityMatch.name,
+                              'super_like'
+                            )
+                          }>
+                          {submittingAction === 'super_like' ? (
+                            <ActivityIndicator size="small" color="#1976d2" />
+                          ) : (
+                            <>
+                              <Star size={18} color="#1976d2" />
+                              <Text style={styles.superLikeButtonText}>Super Like</Text>
+                            </>
+                          )}
+                        </TouchableOpacity>
+
+                        <TouchableOpacity
+                          style={[styles.actionButton, styles.likeButton]}
+                          disabled={submittingAction !== null}
+                          onPress={() =>
+                            handleInteraction(
+                              selectedProximityMatch.id,
+                              selectedProximityMatch.name,
+                              'like'
+                            )
+                          }>
+                          {submittingAction === 'like' ? (
+                            <ActivityIndicator size="small" color="white" />
+                          ) : (
+                            <>
+                              <Heart size={18} color="white" fill="white" />
+                              <Text style={styles.likeButtonText}>Like</Text>
+                            </>
+                          )}
+                        </TouchableOpacity>
+                      </View>
+                    )}
+                  </View>
                 </>
               ) : (
                 <Text style={styles.venueAddress}>
@@ -198,6 +583,7 @@ const styles = StyleSheet.create({
   statsContainer: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 8,
   },
   statItem: {
     flexDirection: 'row',
@@ -206,6 +592,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 20,
+  },
+  nearbyStatItem: {
+    backgroundColor: 'rgba(255,255,255,0.16)',
   },
   statText: {
     color: 'white',
@@ -219,6 +608,17 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: 25,
     borderTopRightRadius: 25,
   },
+  loadingState: {
+    paddingVertical: 80,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  errorText: {
+    color: '#c62828',
+    textAlign: 'center',
+    padding: 16,
+    fontFamily: 'Inter-Medium',
+  },
   section: {
     padding: 20,
   },
@@ -230,6 +630,37 @@ const styles = StyleSheet.create({
   },
   matchesRow: {
     paddingRight: 20,
+    gap: 12,
+  },
+  nearbyCard: {
+    width: 92,
+    alignItems: 'center',
+    paddingVertical: 10,
+    paddingHorizontal: 8,
+    backgroundColor: '#f8f8f8',
+    borderRadius: 16,
+  },
+  nearbyAvatar: {
+    width: 60,
+    height: 60,
+    borderRadius: 30,
+    marginBottom: 6,
+  },
+  nearbyName: {
+    fontSize: 13,
+    fontFamily: 'Inter-SemiBold',
+    color: '#333',
+    marginBottom: 2,
+  },
+  nearbyMethodRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  nearbyMeta: {
+    fontSize: 11,
+    fontFamily: 'Inter-Regular',
+    color: '#666',
   },
   messagesContainer: {
     backgroundColor: '#f8f8f8',
@@ -249,6 +680,16 @@ const styles = StyleSheet.create({
     height: 60,
     borderRadius: 30,
     marginRight: 12,
+  },
+  avatarPlaceholder: {
+    backgroundColor: '#e8e8ee',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarInitial: {
+    fontSize: 22,
+    fontFamily: 'Inter-Bold',
+    color: colors.accent,
   },
   messageContent: {
     flex: 1,
@@ -282,26 +723,34 @@ const styles = StyleSheet.create({
   emptyState: {
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 60,
+    paddingVertical: 80,
+    paddingHorizontal: 32,
   },
   emptyTitle: {
     fontSize: 24,
     fontFamily: 'Inter-Bold',
-    color: 'rgba(255,255,255,0.8)',
+    color: '#333',
     marginTop: 16,
     marginBottom: 8,
   },
   emptySubtext: {
     fontSize: 16,
     fontFamily: 'Inter-Regular',
-    color: 'rgba(255,255,255,0.6)',
+    color: '#666',
     textAlign: 'center',
   },
-  demoNotice: {
-    color: colors.accent,
+  hintBox: {
+    marginHorizontal: 20,
+    marginBottom: 24,
+    padding: 16,
+    borderRadius: 14,
+    backgroundColor: '#f6f6f9',
+  },
+  hintText: {
+    fontSize: 14,
+    fontFamily: 'Inter-Regular',
+    color: '#555',
     textAlign: 'center',
-    padding: 12,
-    fontFamily: 'Inter-Medium',
   },
   modalOverlay: {
     flex: 1,
@@ -330,12 +779,6 @@ const styles = StyleSheet.create({
     color: '#333',
     marginBottom: 12,
   },
-  demoNote: {
-    color: colors.accent,
-    fontSize: 12,
-    fontFamily: 'Inter-SemiBold',
-    marginBottom: 8,
-  },
   venueName: {
     fontSize: 17,
     fontFamily: 'Inter-SemiBold',
@@ -360,9 +803,72 @@ const styles = StyleSheet.create({
     paddingTop: 12,
     marginTop: 4,
   },
+  actionSection: {
+    marginTop: 16,
+    paddingTop: 16,
+    borderTopWidth: 1,
+    borderTopColor: '#eee',
+  },
+  actionRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  actionButton: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 12,
+    paddingHorizontal: 8,
+    borderRadius: 14,
+    minHeight: 46,
+  },
+  passButton: {
+    backgroundColor: '#f2f2f5',
+  },
+  passButtonText: {
+    fontSize: 14,
+    fontFamily: 'Inter-SemiBold',
+    color: '#555',
+  },
+  superLikeButton: {
+    backgroundColor: '#e8f2fd',
+  },
+  superLikeButtonText: {
+    fontSize: 14,
+    fontFamily: 'Inter-SemiBold',
+    color: '#1976d2',
+  },
+  likeButton: {
+    backgroundColor: colors.accent,
+  },
+  likeButtonText: {
+    fontSize: 14,
+    fontFamily: 'Inter-SemiBold',
+    color: 'white',
+  },
+  statusBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: '#f6f6f9',
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    borderRadius: 12,
+  },
+  statusBannerText: {
+    fontSize: 14,
+    fontFamily: 'Inter-Medium',
+    color: '#444',
+    textAlign: 'center',
+    flexShrink: 1,
+  },
 });
 
 function getDistanceRange(distance: number): string {
+  if (distance < 0) return 'unknown';
   if (distance <= 10) return 'about 0–10 m';
   if (distance <= 25) return 'about 10–25 m';
   if (distance <= 50) return 'about 25–50 m';
@@ -373,4 +879,17 @@ function getDistanceRange(distance: number): string {
 function formatDuration(durationSeconds: number): string {
   if (durationSeconds < 60) return 'less than a minute';
   return `about ${Math.round(durationSeconds / 60)} minutes`;
+}
+
+function formatRelativeTime(date: Date | string): string {
+  const parsed = date instanceof Date ? date : new Date(date);
+  if (Number.isNaN(parsed.getTime())) return 'recently';
+  const diffMs = Math.max(0, Date.now() - parsed.getTime());
+  const minutes = Math.floor(diffMs / 60000);
+  if (minutes < 1) return 'now';
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h`;
+  const days = Math.floor(hours / 24);
+  return `${days}d`;
 }

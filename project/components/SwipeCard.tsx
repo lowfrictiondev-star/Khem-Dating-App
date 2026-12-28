@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
@@ -7,6 +7,7 @@ import {
   Dimensions,
   TouchableOpacity,
   ScrollView,
+  GestureResponderEvent,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Heart, X, MapPin, Briefcase, Star, Shield } from 'lucide-react-native';
@@ -20,20 +21,72 @@ interface SwipeCardProps {
   onPass: () => void;
   onSuperLike: () => void;
   style?: any;
+  disabled?: boolean;
 }
 
-export function SwipeCard({ user, onLike, onPass, onSuperLike, style }: SwipeCardProps) {
+export function SwipeCard({
+  user,
+  onLike,
+  onPass,
+  onSuperLike,
+  style,
+  disabled = false,
+}: SwipeCardProps) {
   const [currentPhotoIndex, setCurrentPhotoIndex] = useState(0);
+  const [cardWidth, setCardWidth] = useState(screenWidth - 40);
+
+  const photos = Array.isArray(user.photos)
+    ? user.photos.filter((url): url is string => typeof url === 'string' && url.length > 0)
+    : [];
+
+  useEffect(() => {
+    setCurrentPhotoIndex(0);
+  }, [user.id]);
+
+  const safePhotoIndex = Math.min(currentPhotoIndex, Math.max(0, photos.length - 1));
+  const currentPhotoUri = photos[safePhotoIndex];
+  const initial = (user.name || 'K').charAt(0).toUpperCase();
+
+  const displayName =
+    typeof user.age === 'number' && user.age > 0
+      ? `${user.name || 'Khem User'}, ${user.age}`
+      : user.name || 'Khem User';
+
+  const locationParts: string[] = [];
+  if (typeof user.location === 'string' && user.location.trim().length > 0) {
+    locationParts.push(user.location.trim());
+  }
+  if (typeof user.distance === 'number' && Number.isFinite(user.distance)) {
+    locationParts.push(
+      user.distance < 1
+        ? 'less than 1 km away'
+        : `${Math.round(user.distance)}km away`
+    );
+  }
+  const locationText = locationParts.join(' • ');
+
+  const occupation = typeof user.occupation === 'string' ? user.occupation.trim() : '';
+  const bio = typeof user.bio === 'string' ? user.bio.trim() : '';
+  const interests = Array.isArray(user.interests)
+    ? user.interests.filter(
+        (item): item is string => typeof item === 'string' && item.trim().length > 0
+      )
+    : [];
 
   const nextPhoto = () => {
-    if (currentPhotoIndex < user.photos.length - 1) {
-      setCurrentPhotoIndex(currentPhotoIndex + 1);
-    }
+    setCurrentPhotoIndex(prev => Math.min(photos.length - 1, prev + 1));
   };
 
   const prevPhoto = () => {
-    if (currentPhotoIndex > 0) {
-      setCurrentPhotoIndex(currentPhotoIndex - 1);
+    setCurrentPhotoIndex(prev => Math.max(0, prev - 1));
+  };
+
+  const handlePhotoPress = (event: GestureResponderEvent) => {
+    if (photos.length <= 1) return;
+    if (event.nativeEvent.locationX < cardWidth * 0.35) {
+      prevPhoto();
+    } else {
+      nextPhoto();
     }
   };
 
@@ -41,73 +94,110 @@ export function SwipeCard({ user, onLike, onPass, onSuperLike, style }: SwipeCar
     <View style={[styles.card, style]}>
       <TouchableOpacity
         style={styles.photoContainer}
-        onPress={nextPhoto}
+        onLayout={event => setCardWidth(event.nativeEvent.layout.width)}
+        onPress={handlePhotoPress}
         activeOpacity={1}>
-        <Image source={{ uri: user.photos[currentPhotoIndex] }} style={styles.image} />
-        
+        {currentPhotoUri ? (
+          <Image source={{ uri: currentPhotoUri }} style={styles.image} />
+        ) : (
+          <View style={[styles.image, styles.imagePlaceholder]}>
+            <Text style={styles.placeholderInitial}>{initial}</Text>
+          </View>
+        )}
+
         {/* Photo indicators */}
-        <View style={styles.photoIndicators}>
-          {user.photos.map((_, index) => (
-            <View
-              key={index}
-              style={[
-                styles.indicator,
-                index === currentPhotoIndex ? styles.activeIndicator : styles.inactiveIndicator,
-              ]}
-            />
-          ))}
-        </View>
+        {photos.length > 1 && (
+          <View style={styles.photoIndicators}>
+            {photos.map((uri, index) => (
+              <View
+                key={`${uri}-${index}`}
+                style={[
+                  styles.indicator,
+                  index === safePhotoIndex
+                    ? styles.activeIndicator
+                    : styles.inactiveIndicator,
+                ]}
+              />
+            ))}
+          </View>
+        )}
 
         {/* Verification badge */}
         {user.verified && (
-          <View style={styles.verifiedBadge}>
+          <View
+            style={[
+              styles.verifiedBadge,
+              photos.length > 1 && styles.verifiedBadgeOffset,
+            ]}>
             <Shield size={16} color="white" />
           </View>
         )}
       </TouchableOpacity>
 
       <LinearGradient
-        colors={['transparent', 'rgba(0,0,0,0.8)']}
+        pointerEvents="none"
+        colors={['transparent', 'rgba(0,0,0,0.85)']}
         style={styles.gradient}
       />
-      
-      <ScrollView style={styles.content} showsVerticalScrollIndicator={false}>
+
+      <ScrollView
+        style={styles.content}
+        nestedScrollEnabled
+        showsVerticalScrollIndicator={false}>
         <View style={styles.userInfo}>
-          <Text style={styles.name}>{user.name}, {user.age}</Text>
-          
-          <View style={styles.locationRow}>
-            <MapPin size={16} color="#FF4458" />
-            <Text style={styles.location}>{user.location} • {user.distance}km away</Text>
-          </View>
-          
-          <View style={styles.occupationRow}>
-            <Briefcase size={16} color="#FF4458" />
-            <Text style={styles.occupation}>{user.occupation}</Text>
-          </View>
-          
-          <Text style={styles.bio}>{user.bio}</Text>
-          
-          {/* Interests */}
-          <View style={styles.interestsContainer}>
-            {user.interests.map((interest, index) => (
-              <View key={index} style={styles.interestTag}>
-                <Text style={styles.interestText}>{interest}</Text>
-              </View>
-            ))}
-          </View>
+          <Text style={styles.name}>{displayName}</Text>
+
+          {locationText.length > 0 && (
+            <View style={styles.locationRow}>
+              <MapPin size={16} color="#FF4458" />
+              <Text style={styles.location} numberOfLines={1}>
+                {locationText}
+              </Text>
+            </View>
+          )}
+
+          {occupation.length > 0 && (
+            <View style={styles.occupationRow}>
+              <Briefcase size={16} color="#FF4458" />
+              <Text style={styles.occupation} numberOfLines={1}>
+                {occupation}
+              </Text>
+            </View>
+          )}
+
+          {bio.length > 0 && <Text style={styles.bio}>{bio}</Text>}
+
+          {interests.length > 0 && (
+            <View style={styles.interestsContainer}>
+              {interests.map((interest, index) => (
+                <View key={`${interest}-${index}`} style={styles.interestTag}>
+                  <Text style={styles.interestText}>{interest}</Text>
+                </View>
+              ))}
+            </View>
+          )}
         </View>
       </ScrollView>
-      
+
       <View style={styles.actionButtons}>
-        <TouchableOpacity style={styles.passButton} onPress={onPass}>
+        <TouchableOpacity
+          style={[styles.passButton, disabled && styles.buttonDisabled]}
+          disabled={disabled}
+          onPress={onPass}>
           <X size={28} color="#666" />
         </TouchableOpacity>
-        
-        <TouchableOpacity style={styles.superLikeButton} onPress={onSuperLike}>
+
+        <TouchableOpacity
+          style={[styles.superLikeButton, disabled && styles.buttonDisabled]}
+          disabled={disabled}
+          onPress={onSuperLike}>
           <Star size={24} color="#00BFFF" />
         </TouchableOpacity>
-        
-        <TouchableOpacity style={styles.likeButton} onPress={onLike}>
+
+        <TouchableOpacity
+          style={[styles.likeButton, disabled && styles.buttonDisabled]}
+          disabled={disabled}
+          onPress={onLike}>
           <Heart size={28} color="white" fill="white" />
         </TouchableOpacity>
       </View>
@@ -136,6 +226,17 @@ const styles = StyleSheet.create({
     width: '100%',
     height: '100%',
     position: 'absolute',
+  },
+  imagePlaceholder: {
+    backgroundColor: '#2d2d3a',
+    alignItems: 'center',
+    justifyContent: 'flex-start',
+    paddingTop: screenHeight * 0.16,
+  },
+  placeholderInitial: {
+    fontSize: 84,
+    fontFamily: 'Inter-Bold',
+    color: 'rgba(255,255,255,0.6)',
   },
   photoIndicators: {
     position: 'absolute',
@@ -167,6 +268,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  verifiedBadgeOffset: {
+    top: 34,
+  },
   gradient: {
     position: 'absolute',
     bottom: 0,
@@ -176,7 +280,7 @@ const styles = StyleSheet.create({
   },
   content: {
     position: 'absolute',
-    bottom: 80,
+    bottom: 88,
     left: 0,
     right: 0,
     maxHeight: 200,
@@ -201,6 +305,7 @@ const styles = StyleSheet.create({
     fontFamily: 'Inter-Medium',
     color: 'white',
     marginLeft: 6,
+    flex: 1,
   },
   occupationRow: {
     flexDirection: 'row',
@@ -212,6 +317,7 @@ const styles = StyleSheet.create({
     fontFamily: 'Inter-Medium',
     color: 'white',
     marginLeft: 6,
+    flex: 1,
   },
   bio: {
     fontSize: 16,
@@ -286,5 +392,8 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.2,
     shadowRadius: 8,
     elevation: 4,
+  },
+  buttonDisabled: {
+    opacity: 0.55,
   },
 });
