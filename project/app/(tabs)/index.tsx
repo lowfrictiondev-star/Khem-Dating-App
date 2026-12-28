@@ -1,4 +1,4 @@
-import React, { useState, useRef, useCallback } from 'react';
+import React, { useState, useRef, useCallback, useEffect } from 'react';
 import {
   View,
   Text,
@@ -16,7 +16,7 @@ import {
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useFocusEffect } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import { SwipeCard } from '@/components/SwipeCard';
 import { ProximityMatchCard } from '@/components/ProximityMatchCard';
 import { User } from '@/types/User';
@@ -36,6 +36,8 @@ import {
   Heart,
   Star,
   X,
+  MessageCircle,
+  User as UserIcon,
 } from 'lucide-react-native';
 import { colors } from '@/theme/colors';
 
@@ -80,6 +82,7 @@ function mapProfileToCardUser(profile: UserProfile): User {
 }
 
 export default function DiscoverScreen() {
+  const router = useRouter();
   const { user: authUser } = useAuth();
   const {
     proximityMatches,
@@ -98,12 +101,23 @@ export default function DiscoverScreen() {
   const [showProximityMatches, setShowProximityMatches] = useState(true);
   const [selectedProximityMatch, setSelectedProximityMatch] = useState<ProximityMatch | null>(null);
   const [interactionsByProfile, setInteractionsByProfile] = useState<Record<string, string>>({});
-  const [matchedProfileIds, setMatchedProfileIds] = useState<Record<string, boolean>>({});
+  // Maps matched profile ID -> matches.id so chat navigation always uses the real match ID
+  const [matchedProfileIds, setMatchedProfileIds] = useState<Record<string, string>>({});
   const [submittingAction, setSubmittingAction] = useState<InteractionAction | null>(null);
 
   const position = useRef(new Animated.ValueXY()).current;
   const rotation = useRef(new Animated.Value(0)).current;
   const submittingRef = useRef(false);
+  const requestIdRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      requestIdRef.current += 1;
+    };
+  }, []);
 
   const resetCardPosition = useCallback(() => {
     position.setValue({ x: 0, y: 0 });
@@ -135,14 +149,48 @@ export default function DiscoverScreen() {
     [position]
   );
 
+  const handleOpenChat = useCallback(
+    (matchId: string) => {
+      setSelectedProximityMatch(null);
+      router.push({
+        pathname: '/chat/[matchId]',
+        params: { matchId },
+      } as any);
+    },
+    [router]
+  );
+
+  const handleOpenProfile = useCallback(
+    (profileId: string, isDemo?: boolean) => {
+      if (isDemoMode || isDemo) {
+        Alert.alert(
+          'Sample scenario',
+          'Sample Smart Matches are only for previewing the UI and do not have a live profile.'
+        );
+        return;
+      }
+
+      setSelectedProximityMatch(null);
+      router.push({
+        pathname: '/profile/[profileId]',
+        params: { profileId },
+      } as any);
+    },
+    [isDemoMode, router]
+  );
+
   const loadDiscoverData = useCallback(async () => {
+    const requestId = ++requestIdRef.current;
+
     if (!authUser?.id) {
-      setUsers([]);
-      setInteractionsByProfile({});
-      setMatchedProfileIds({});
-      setUsersError(null);
-      setCurrentIndex(0);
-      setLoadingUsers(false);
+      if (mountedRef.current && requestId === requestIdRef.current) {
+        setUsers([]);
+        setInteractionsByProfile({});
+        setMatchedProfileIds({});
+        setUsersError(null);
+        setCurrentIndex(0);
+        setLoadingUsers(false);
+      }
       return;
     }
 
@@ -155,6 +203,8 @@ export default function DiscoverScreen() {
         updateProximityMatches(),
       ]);
 
+      if (!mountedRef.current || requestId !== requestIdRef.current) return;
+
       if (compatibleResult.error) {
         console.error('Failed to load compatible profiles:', compatibleResult.error.message);
         setUsersError('Could not load profiles right now.');
@@ -166,10 +216,10 @@ export default function DiscoverScreen() {
       if (matchesResult.error) {
         console.error('Failed to load matches:', matchesResult.error.message);
       } else {
-        const nextMatched: Record<string, boolean> = {};
+        const nextMatched: Record<string, string> = {};
         for (const row of matchesResult.matches) {
-          if (row.otherProfile?.id) {
-            nextMatched[row.otherProfile.id] = true;
+          if (row.otherProfile?.id && row.id) {
+            nextMatched[row.otherProfile.id] = row.id;
           }
         }
         setMatchedProfileIds(nextMatched);
@@ -195,23 +245,31 @@ export default function DiscoverScreen() {
       setCurrentIndex(0);
       resetCardPosition();
     } catch (err) {
+      if (!mountedRef.current || requestId !== requestIdRef.current) return;
       console.error('Failed to load discover data:', err);
       setUsersError('Could not load profiles right now.');
     } finally {
-      setLoadingUsers(false);
+      if (mountedRef.current && requestId === requestIdRef.current) {
+        setLoadingUsers(false);
+      }
     }
   }, [authUser?.id, updateProximityMatches, resetCardPosition]);
 
   useFocusEffect(
     useCallback(() => {
-      loadDiscoverData();
+      void loadDiscoverData();
+      return () => {
+        requestIdRef.current += 1;
+      };
     }, [loadDiscoverData])
   );
 
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);
     await loadDiscoverData();
-    setRefreshing(false);
+    if (mountedRef.current) {
+      setRefreshing(false);
+    }
   }, [loadDiscoverData]);
 
   const sendInteraction = useCallback(
@@ -254,6 +312,8 @@ export default function DiscoverScreen() {
           sendInteraction(targetUser.id, action),
         ]);
 
+        if (!mountedRef.current) return;
+
         if (result.error) {
           const pgCode = (result.error as { code?: string }).code;
           if (pgCode !== '23505') {
@@ -270,25 +330,54 @@ export default function DiscoverScreen() {
         }));
 
         if (result.match) {
-          setMatchedProfileIds(prev => ({
-            ...prev,
-            [targetUser.id]: true,
-          }));
-          Alert.alert("It's a Match!", `You and ${targetUser.name} liked each other.`);
+          const newMatchId = result.match.id;
+          if (newMatchId) {
+            setMatchedProfileIds(prev => ({
+              ...prev,
+              [targetUser.id]: newMatchId,
+            }));
+          }
+          Alert.alert(
+            "It's a Match!",
+            `You and ${targetUser.name} liked each other.`,
+            [
+              { text: 'Keep browsing', style: 'cancel' },
+              ...(newMatchId
+                ? [
+                    {
+                      text: 'Send Message',
+                      onPress: () => handleOpenChat(newMatchId),
+                    },
+                  ]
+                : []),
+            ]
+          );
         }
 
         setCurrentIndex(prev => prev + 1);
         resetCardPosition();
       } catch (err) {
         console.error(`Failed to ${action} profile:`, err);
-        resetCardPosition();
-        Alert.alert('Action failed', 'Please try again.');
+        if (mountedRef.current) {
+          resetCardPosition();
+          Alert.alert('Action failed', 'Please try again.');
+        }
       } finally {
         submittingRef.current = false;
-        setSubmittingAction(null);
+        if (mountedRef.current) {
+          setSubmittingAction(null);
+        }
       }
     },
-    [users, currentIndex, authUser?.id, runSwipeAnimation, sendInteraction, resetCardPosition]
+    [
+      users,
+      currentIndex,
+      authUser?.id,
+      runSwipeAnimation,
+      sendInteraction,
+      resetCardPosition,
+      handleOpenChat,
+    ]
   );
 
   const handleLike = useCallback(() => {
@@ -309,11 +398,12 @@ export default function DiscoverScreen() {
 
   const panResponder = useRef(
     PanResponder.create({
-      // Let child button taps inside SwipeCard fire without being swallowed
+      // Let child button taps and vertical bio scrolling inside SwipeCard work uninterrupted
       onStartShouldSetPanResponder: () => false,
       onMoveShouldSetPanResponder: (_, gesture) =>
         !submittingRef.current &&
-        (Math.abs(gesture.dx) > 8 || Math.abs(gesture.dy) > 8),
+        Math.abs(gesture.dx) > 10 &&
+        Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.5,
       onPanResponderMove: (_, gesture) => {
         if (submittingRef.current) return;
         position.setValue({ x: gesture.dx, y: gesture.dy });
@@ -342,7 +432,7 @@ export default function DiscoverScreen() {
   ) => {
     if (!authUser?.id || submittingRef.current) return;
 
-    if (isDemoMode) {
+    if (isDemoMode || pm.isDemo) {
       Alert.alert(
         'Sample scenario',
         'Sample Smart Matches are only for previewing the UI and are not saved.'
@@ -355,6 +445,8 @@ export default function DiscoverScreen() {
 
     try {
       const result = await sendInteraction(pm.id, action);
+
+      if (!mountedRef.current) return;
 
       if (result.error) {
         const pgCode = (result.error as { code?: string }).code;
@@ -388,12 +480,29 @@ export default function DiscoverScreen() {
       }
 
       if (result.match) {
-        setMatchedProfileIds(prev => ({
-          ...prev,
-          [pm.id]: true,
-        }));
+        const newMatchId = result.match.id;
+        if (newMatchId) {
+          setMatchedProfileIds(prev => ({
+            ...prev,
+            [pm.id]: newMatchId,
+          }));
+        }
         setSelectedProximityMatch(null);
-        Alert.alert("It's a Match!", `You and ${pm.name} liked each other.`);
+        Alert.alert(
+          "It's a Match!",
+          `You and ${pm.name} liked each other.`,
+          [
+            { text: 'Keep browsing', style: 'cancel' },
+            ...(newMatchId
+              ? [
+                  {
+                    text: 'Send Message',
+                    onPress: () => handleOpenChat(newMatchId),
+                  },
+                ]
+              : []),
+          ]
+        );
       } else {
         Alert.alert(
           action === 'super_like' ? 'Super Like sent!' : 'Like sent!',
@@ -402,10 +511,14 @@ export default function DiscoverScreen() {
       }
     } catch (err) {
       console.error(`Failed to ${action} profile:`, err);
-      Alert.alert('Action failed', 'Please try again.');
+      if (mountedRef.current) {
+        Alert.alert('Action failed', 'Please try again.');
+      }
     } finally {
       submittingRef.current = false;
-      setSubmittingAction(null);
+      if (mountedRef.current) {
+        setSubmittingAction(null);
+      }
     }
   };
 
@@ -498,9 +611,9 @@ export default function DiscoverScreen() {
     return methods;
   };
 
-  const isSelectedAlreadyMatched = selectedProximityMatch
-    ? Boolean(matchedProfileIds[selectedProximityMatch.id])
-    : false;
+  const selectedMatchId = selectedProximityMatch
+    ? matchedProfileIds[selectedProximityMatch.id]
+    : undefined;
 
   const selectedInteraction = selectedProximityMatch
     ? interactionsByProfile[selectedProximityMatch.id]
@@ -708,127 +821,156 @@ export default function DiscoverScreen() {
                     {selectedProximityMatch.name || 'Nearby Match'} — Encounter details
                   </Text>
 
-                  {selectedProximityMatch.proximityScore?.lastVenue && (
-                    <>
-                      <Text style={styles.venueName}>
-                        {selectedProximityMatch.proximityScore.lastVenue.name}
+                  <ScrollView
+                    showsVerticalScrollIndicator={false}
+                    bounces={false}
+                    contentContainerStyle={styles.modalScrollContent}>
+                    {selectedProximityMatch.proximityScore?.lastVenue && (
+                      <>
+                        <Text style={styles.venueName}>
+                          {selectedProximityMatch.proximityScore.lastVenue.name}
+                        </Text>
+                        <Text style={styles.venueAddress}>
+                          {selectedProximityMatch.proximityScore.lastVenue.address},{' '}
+                          {selectedProximityMatch.proximityScore.lastVenue.city}
+                        </Text>
+                      </>
+                    )}
+
+                    {selectedProximityMatch.encounterMethod && (
+                      <Text style={styles.encounterMetric}>
+                        Detection method:{' '}
+                        {selectedProximityMatch.encounterMethod.toUpperCase()}
                       </Text>
-                      <Text style={styles.venueAddress}>
-                        {selectedProximityMatch.proximityScore.lastVenue.address},{' '}
-                        {selectedProximityMatch.proximityScore.lastVenue.city}
+                    )}
+
+                    <Text style={styles.encounterMetric}>
+                      Encounters logged:{' '}
+                      {selectedProximityMatch.proximityScore?.totalEncounters ?? 0}
+                    </Text>
+                    <Text style={styles.encounterMetric}>
+                      Estimated distance:{' '}
+                      {getDistanceRange(
+                        selectedProximityMatch.proximityScore?.averageDistance ?? -1
+                      )}
+                    </Text>
+                    <Text style={styles.encounterMetric}>
+                      Time nearby:{' '}
+                      {formatDuration(
+                        selectedProximityMatch.proximityScore?.lastEncounterDuration ?? 0
+                      )}
+                    </Text>
+                    {selectedProximityMatch.proximityScore?.lastEncounter && (
+                      <Text style={styles.encounterMetric}>
+                        Most recent:{' '}
+                        {formatFullTimestamp(selectedProximityMatch.proximityScore.lastEncounter)}
                       </Text>
-                    </>
-                  )}
-
-                  {selectedProximityMatch.encounterMethod && (
-                    <Text style={styles.encounterMetric}>
-                      Detection method:{' '}
-                      {selectedProximityMatch.encounterMethod.toUpperCase()}
-                    </Text>
-                  )}
-
-                  <Text style={styles.encounterMetric}>
-                    Encounters logged:{' '}
-                    {selectedProximityMatch.proximityScore?.totalEncounters ?? 0}
-                  </Text>
-                  <Text style={styles.encounterMetric}>
-                    Estimated distance:{' '}
-                    {getDistanceRange(
-                      selectedProximityMatch.proximityScore?.averageDistance ?? -1
                     )}
-                  </Text>
-                  <Text style={styles.encounterMetric}>
-                    Time nearby:{' '}
-                    {formatDuration(
-                      selectedProximityMatch.proximityScore?.lastEncounterDuration ?? 0
-                    )}
-                  </Text>
-                  {selectedProximityMatch.proximityScore?.lastEncounter && (
-                    <Text style={styles.encounterMetric}>
-                      Most recent:{' '}
-                      {formatFullTimestamp(selectedProximityMatch.proximityScore.lastEncounter)}
-                    </Text>
-                  )}
 
-                  <View style={styles.actionSection}>
-                    {isSelectedAlreadyMatched ? (
-                      <View style={styles.statusBanner}>
-                        <Heart size={16} color={colors.accent} fill={colors.accent} />
-                        <Text style={styles.statusBannerText}>
-                          You and {selectedProximityMatch.name} are matched!
-                        </Text>
-                      </View>
-                    ) : selectedInteraction === 'like' ||
-                      selectedInteraction === 'super_like' ? (
-                      <View style={styles.statusBanner}>
-                        <Heart size={16} color={colors.accent} />
-                        <Text style={styles.statusBannerText}>
-                          You{' '}
-                          {selectedInteraction === 'super_like' ? 'super-liked' : 'liked'}{' '}
-                          {selectedProximityMatch.name} — waiting for them to like you back.
-                        </Text>
-                      </View>
-                    ) : selectedInteraction === 'pass' ? (
-                      <View style={styles.statusBanner}>
-                        <Text style={styles.statusBannerText}>
-                          You passed on {selectedProximityMatch.name}.
-                        </Text>
-                      </View>
-                    ) : (
-                      <View style={styles.actionRow}>
-                        <TouchableOpacity
-                          style={[styles.actionButton, styles.passButton]}
-                          disabled={submittingAction !== null}
-                          onPress={() =>
-                            handleProximityInteraction(selectedProximityMatch, 'pass')
-                          }>
-                          {submittingAction === 'pass' ? (
-                            <ActivityIndicator size="small" color="#666" />
-                          ) : (
-                            <>
-                              <X size={18} color="#666" />
-                              <Text style={styles.passButtonText}>Pass</Text>
-                            </>
-                          )}
-                        </TouchableOpacity>
+                    {selectedProximityMatch.id ? (
+                      <TouchableOpacity
+                        style={styles.viewProfileButton}
+                        onPress={() =>
+                          handleOpenProfile(
+                            selectedProximityMatch.id,
+                            selectedProximityMatch.isDemo
+                          )
+                        }>
+                        <UserIcon size={18} color={colors.accent} />
+                        <Text style={styles.viewProfileButtonText}>View Full Profile</Text>
+                      </TouchableOpacity>
+                    ) : null}
 
-                        <TouchableOpacity
-                          style={[styles.actionButton, styles.superLikeButton]}
-                          disabled={submittingAction !== null}
-                          onPress={() =>
-                            handleProximityInteraction(
-                              selectedProximityMatch,
-                              'super_like'
-                            )
-                          }>
-                          {submittingAction === 'super_like' ? (
-                            <ActivityIndicator size="small" color="#1976d2" />
-                          ) : (
-                            <>
-                              <Star size={18} color="#1976d2" />
-                              <Text style={styles.superLikeButtonText}>Super Like</Text>
-                            </>
-                          )}
-                        </TouchableOpacity>
+                    <View style={styles.actionSection}>
+                      {selectedMatchId ? (
+                        <>
+                          <View style={styles.statusBanner}>
+                            <Heart size={16} color={colors.accent} fill={colors.accent} />
+                            <Text style={styles.statusBannerText}>
+                              You and {selectedProximityMatch.name} are matched!
+                            </Text>
+                          </View>
+                          <TouchableOpacity
+                            style={styles.sendMessageButton}
+                            onPress={() => handleOpenChat(selectedMatchId)}>
+                            <MessageCircle size={18} color="white" />
+                            <Text style={styles.sendMessageButtonText} numberOfLines={1}>
+                              Message {selectedProximityMatch.name}
+                            </Text>
+                          </TouchableOpacity>
+                        </>
+                      ) : selectedInteraction === 'like' ||
+                        selectedInteraction === 'super_like' ? (
+                        <View style={styles.statusBanner}>
+                          <Heart size={16} color={colors.accent} />
+                          <Text style={styles.statusBannerText}>
+                            You{' '}
+                            {selectedInteraction === 'super_like' ? 'super-liked' : 'liked'}{' '}
+                            {selectedProximityMatch.name} — waiting for them to like you back.
+                          </Text>
+                        </View>
+                      ) : selectedInteraction === 'pass' ? (
+                        <View style={styles.statusBanner}>
+                          <Text style={styles.statusBannerText}>
+                            You passed on {selectedProximityMatch.name}.
+                          </Text>
+                        </View>
+                      ) : (
+                        <View style={styles.actionRow}>
+                          <TouchableOpacity
+                            style={[styles.actionButton, styles.passButton]}
+                            disabled={submittingAction !== null}
+                            onPress={() =>
+                              handleProximityInteraction(selectedProximityMatch, 'pass')
+                            }>
+                            {submittingAction === 'pass' ? (
+                              <ActivityIndicator size="small" color="#666" />
+                            ) : (
+                              <>
+                                <X size={18} color="#666" />
+                                <Text style={styles.passButtonText}>Pass</Text>
+                              </>
+                            )}
+                          </TouchableOpacity>
 
-                        <TouchableOpacity
-                          style={[styles.actionButton, styles.likeButton]}
-                          disabled={submittingAction !== null}
-                          onPress={() =>
-                            handleProximityInteraction(selectedProximityMatch, 'like')
-                          }>
-                          {submittingAction === 'like' ? (
-                            <ActivityIndicator size="small" color="white" />
-                          ) : (
-                            <>
-                              <Heart size={18} color="white" fill="white" />
-                              <Text style={styles.likeButtonText}>Like</Text>
-                            </>
-                          )}
-                        </TouchableOpacity>
-                      </View>
-                    )}
-                  </View>
+                          <TouchableOpacity
+                            style={[styles.actionButton, styles.superLikeButton]}
+                            disabled={submittingAction !== null}
+                            onPress={() =>
+                              handleProximityInteraction(
+                                selectedProximityMatch,
+                                'super_like'
+                              )
+                            }>
+                            {submittingAction === 'super_like' ? (
+                              <ActivityIndicator size="small" color="#1976d2" />
+                            ) : (
+                              <>
+                                <Star size={18} color="#1976d2" />
+                                <Text style={styles.superLikeButtonText}>Super Like</Text>
+                              </>
+                            )}
+                          </TouchableOpacity>
+
+                          <TouchableOpacity
+                            style={[styles.actionButton, styles.likeButton]}
+                            disabled={submittingAction !== null}
+                            onPress={() =>
+                              handleProximityInteraction(selectedProximityMatch, 'like')
+                            }>
+                            {submittingAction === 'like' ? (
+                              <ActivityIndicator size="small" color="white" />
+                            ) : (
+                              <>
+                                <Heart size={18} color="white" fill="white" />
+                                <Text style={styles.likeButtonText}>Like</Text>
+                              </>
+                            )}
+                          </TouchableOpacity>
+                        </View>
+                      )}
+                    </View>
+                  </ScrollView>
                 </>
               )}
             </View>
@@ -1017,6 +1159,10 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
     minHeight: 260,
+    maxHeight: '85%',
+  },
+  modalScrollContent: {
+    paddingBottom: 8,
   },
   modalClose: {
     alignSelf: 'flex-end',
@@ -1050,6 +1196,24 @@ const styles = StyleSheet.create({
     fontFamily: 'Inter-Medium',
     color: '#333',
     marginBottom: 8,
+  },
+  viewProfileButton: {
+    marginTop: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: '#f6f6f9',
+    borderWidth: 1,
+    borderColor: colors.accent,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    borderRadius: 14,
+  },
+  viewProfileButtonText: {
+    fontSize: 15,
+    fontFamily: 'Inter-SemiBold',
+    color: colors.accent,
   },
   actionSection: {
     marginTop: 16,
@@ -1096,6 +1260,23 @@ const styles = StyleSheet.create({
     fontFamily: 'Inter-SemiBold',
     color: 'white',
   },
+  sendMessageButton: {
+    marginTop: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: colors.accent,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    borderRadius: 14,
+  },
+  sendMessageButtonText: {
+    fontSize: 15,
+    fontFamily: 'Inter-SemiBold',
+    color: 'white',
+    flexShrink: 1,
+  },
   statusBanner: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1125,6 +1306,7 @@ function getDistanceRange(distance: number): string {
 }
 
 function formatDuration(durationSeconds: number): string {
+  if (!Number.isFinite(durationSeconds) || durationSeconds < 0) return 'unknown';
   if (durationSeconds < 60) return 'less than a minute';
   return `about ${Math.round(durationSeconds / 60)} minutes`;
 }

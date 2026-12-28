@@ -16,9 +16,15 @@ import {
 import { LinearGradient } from 'expo-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
-import { ArrowLeft, Send, Check, CheckCheck, MessageCircle } from 'lucide-react-native';
+import {
+  ArrowLeft,
+  ChevronRight,
+  Send,
+  Check,
+  CheckCheck,
+  MessageCircle,
+} from 'lucide-react-native';
 import { useAuth } from '@/hooks/useAuth';
-// Match the exact filename casing in services/ (e.g., MessagingService vs messagingservice)
 import { messagingService } from '@/services/MessagingService';
 import { Database } from '@/types/database';
 import { User } from '@/types/User';
@@ -50,96 +56,121 @@ export default function ChatScreen() {
   const flatListRef = useRef<FlatList<Message>>(null);
   const sendingRef = useRef(false);
   const mountedRef = useRef(true);
+  const requestIdRef = useRef(0);
+  const shouldScrollToEndRef = useRef(true);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      requestIdRef.current += 1;
     };
   }, []);
 
-  const loadThread = useCallback(async () => {
-    if (!matchId || !user?.id) {
-      setErrorMessage('Match not found.');
-      setLoading(false);
-      return;
-    }
+  const loadThread = useCallback(
+    async (options?: { isRefresh?: boolean }) => {
+      const isRefresh = options?.isRefresh ?? false;
+      const requestId = ++requestIdRef.current;
 
-    try {
-      setErrorMessage(null);
+      if (!isRefresh) {
+        setLoading(true);
+        setOtherUser(null);
+        setConversationId(null);
+        setMessages([]);
+        shouldScrollToEndRef.current = true;
+      }
 
-      // Verify the match is active and belongs to this user before creating a conversation row
-      const matchResult = await messagingService.getMatchWithProfile(matchId, user.id);
-
-      if (!mountedRef.current) return;
-
-      if (matchResult.error) {
-        console.error('Failed to load match profile:', matchResult.error.message);
-        setErrorMessage('Could not load this match.');
+      if (!matchId || !user?.id) {
+        if (mountedRef.current && requestId === requestIdRef.current) {
+          setErrorMessage('Match not found.');
+          setLoading(false);
+        }
         return;
       }
 
-      if (!matchResult.otherUser) {
-        setErrorMessage('This match is no longer active.');
-        return;
-      }
+      try {
+        setErrorMessage(null);
 
-      setOtherUser(matchResult.otherUser);
+        // Verify the match is active and belongs to this user before creating a conversation row
+        const matchResult = await messagingService.getMatchWithProfile(matchId, user.id);
 
-      const convResult = await messagingService.getOrCreateConversation(matchId);
+        if (!mountedRef.current || requestId !== requestIdRef.current) return;
 
-      if (!mountedRef.current) return;
+        if (matchResult.error) {
+          console.error('Failed to load match profile:', matchResult.error.message);
+          setErrorMessage('Could not load this match.');
+          return;
+        }
 
-      if (convResult.error || !convResult.conversation) {
-        console.error('Failed to open conversation:', convResult.error?.message);
-        setErrorMessage(
-          convResult.error?.message || 'Could not start conversation right now.'
+        if (!matchResult.otherUser) {
+          setOtherUser(null);
+          setConversationId(null);
+          setMessages([]);
+          setErrorMessage('This match is no longer active.');
+          return;
+        }
+
+        setOtherUser(matchResult.otherUser);
+
+        const convResult = await messagingService.getOrCreateConversation(matchId);
+
+        if (!mountedRef.current || requestId !== requestIdRef.current) return;
+
+        if (convResult.error || !convResult.conversation) {
+          console.error('Failed to open conversation:', convResult.error?.message);
+          setErrorMessage(
+            convResult.error?.message || 'Could not start conversation right now.'
+          );
+          return;
+        }
+
+        const convId = convResult.conversation.id;
+        setConversationId(convId);
+
+        const { messages: loadedMessages, error: msgError } =
+          await messagingService.getMessages(convId);
+
+        if (!mountedRef.current || requestId !== requestIdRef.current) return;
+
+        if (msgError) {
+          console.error('Failed to load messages:', msgError.message);
+          setErrorMessage('Could not load messages right now.');
+          return;
+        }
+
+        setMessages(loadedMessages);
+
+        const hasUnreadIncoming = loadedMessages.some(
+          msg => msg.sender_id !== user.id && !msg.read_at
         );
-        return;
-      }
-
-      const convId = convResult.conversation.id;
-      setConversationId(convId);
-
-      const { messages: loadedMessages, error: msgError } =
-        await messagingService.getMessages(convId);
-
-      if (!mountedRef.current) return;
-
-      if (msgError) {
-        console.error('Failed to load messages:', msgError.message);
-        setErrorMessage('Could not load messages right now.');
-        return;
-      }
-
-      setMessages(loadedMessages);
-
-      const hasUnreadIncoming = loadedMessages.some(
-        msg => msg.sender_id !== user.id && !msg.read_at
-      );
-      if (hasUnreadIncoming) {
-        const { error: readError } = await messagingService.markConversationAsRead(
-          convId,
-          user.id
-        );
-        if (readError) {
-          console.error('Failed to mark messages as read:', readError.message);
+        if (hasUnreadIncoming) {
+          const { error: readError } = await messagingService.markConversationAsRead(
+            convId,
+            user.id
+          );
+          if (readError) {
+            console.error('Failed to mark messages as read:', readError.message);
+          }
+        }
+      } catch (err) {
+        console.error('Failed to load chat thread:', err);
+        if (mountedRef.current && requestId === requestIdRef.current) {
+          setErrorMessage('Could not load this conversation.');
+        }
+      } finally {
+        if (mountedRef.current && requestId === requestIdRef.current) {
+          setLoading(false);
         }
       }
-    } catch (err) {
-      console.error('Failed to load chat thread:', err);
-      if (mountedRef.current) {
-        setErrorMessage('Could not load this conversation.');
-      }
-    } finally {
-      if (mountedRef.current) {
-        setLoading(false);
-      }
-    }
-  }, [matchId, user?.id]);
+    },
+    [matchId, user?.id]
+  );
 
   useEffect(() => {
     void loadThread();
+    return () => {
+      requestIdRef.current += 1;
+    };
   }, [loadThread]);
 
   // Subscribe to Realtime inserts and read-receipt updates for this thread
@@ -153,6 +184,7 @@ export default function ChatScreen() {
           if (prev.some(item => item.id === incoming.id)) {
             return prev;
           }
+          shouldScrollToEndRef.current = true;
           return [...prev, incoming];
         });
 
@@ -172,7 +204,7 @@ export default function ChatScreen() {
 
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);
-    await loadThread();
+    await loadThread({ isRefresh: true });
     if (mountedRef.current) {
       setRefreshing(false);
     }
@@ -184,6 +216,14 @@ export default function ChatScreen() {
     } else {
       router.replace('/(tabs)/messages' as any);
     }
+  };
+
+  const handleOpenProfile = () => {
+    if (!otherUser?.id) return;
+    router.push({
+      pathname: '/profile/[profileId]',
+      params: { profileId: otherUser.id },
+    } as any);
   };
 
   const handleSend = useCallback(async () => {
@@ -207,6 +247,7 @@ export default function ChatScreen() {
       }
 
       setDraft('');
+      shouldScrollToEndRef.current = false;
       setMessages(prev => {
         if (prev.some(item => item.id === message.id)) {
           return prev;
@@ -228,7 +269,11 @@ export default function ChatScreen() {
     }
   }, [draft, conversationId, user?.id]);
 
-  const avatarUri = otherUser?.photos?.[0];
+  const avatarUri = Array.isArray(otherUser?.photos)
+    ? otherUser.photos.find(
+        (url): url is string => typeof url === 'string' && url.length > 0
+      )
+    : undefined;
   const initial = (otherUser?.name || 'K').charAt(0).toUpperCase();
   const canSend = draft.trim().length > 0 && Boolean(conversationId) && !sending;
 
@@ -281,28 +326,47 @@ export default function ChatScreen() {
             <ArrowLeft size={24} color="white" />
           </TouchableOpacity>
 
-          {avatarUri ? (
-            <Image source={{ uri: avatarUri }} style={styles.headerAvatar} />
-          ) : (
-            <View style={[styles.headerAvatar, styles.headerAvatarPlaceholder]}>
-              <Text style={styles.headerAvatarInitial}>{initial}</Text>
-            </View>
-          )}
+          <TouchableOpacity
+            style={styles.headerProfileButton}
+            activeOpacity={0.75}
+            disabled={!otherUser?.id}
+            accessibilityRole="button"
+            accessibilityLabel={
+              otherUser?.name ? `View ${otherUser.name}'s profile` : 'View profile'
+            }
+            onPress={handleOpenProfile}>
+            {avatarUri ? (
+              <Image source={{ uri: avatarUri }} style={styles.headerAvatar} />
+            ) : (
+              <View style={[styles.headerAvatar, styles.headerAvatarPlaceholder]}>
+                <Text style={styles.headerAvatarInitial}>{initial}</Text>
+              </View>
+            )}
 
-          <View style={styles.headerText}>
-            <Text style={styles.headerName} numberOfLines={1}>
-              {otherUser?.name || 'Chat'}
-            </Text>
-            {otherUser?.location ? (
-              <Text style={styles.headerSubtitle} numberOfLines={1}>
-                {otherUser.location}
+            <View style={styles.headerText}>
+              <Text style={styles.headerName} numberOfLines={1}>
+                {otherUser?.name || 'Chat'}
               </Text>
+              {otherUser?.location ? (
+                <Text style={styles.headerSubtitle} numberOfLines={1}>
+                  {otherUser.location}
+                </Text>
+              ) : otherUser?.id ? (
+                <Text style={styles.headerSubtitle} numberOfLines={1}>
+                  Tap to view profile
+                </Text>
+              ) : null}
+            </View>
+
+            {otherUser?.id ? (
+              <ChevronRight size={20} color="rgba(255,255,255,0.75)" />
             ) : null}
-          </View>
+          </TouchableOpacity>
         </View>
 
         <KeyboardAvoidingView
           style={styles.chatSurface}
+          // On Android, switch to 'height' only if the keyboard overlaps the composer
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
           {loading ? (
             <View style={styles.centered}>
@@ -329,9 +393,12 @@ export default function ChatScreen() {
                   messages.length === 0 && styles.messagesListEmpty,
                 ]}
                 showsVerticalScrollIndicator={false}
-                onContentSizeChange={() =>
-                  flatListRef.current?.scrollToEnd({ animated: false })
-                }
+                onContentSizeChange={() => {
+                  if (shouldScrollToEndRef.current) {
+                    shouldScrollToEndRef.current = false;
+                    flatListRef.current?.scrollToEnd({ animated: false });
+                  }
+                }}
                 refreshControl={
                   <RefreshControl
                     refreshing={refreshing}
@@ -396,6 +463,12 @@ const styles = StyleSheet.create({
     padding: 6,
     marginRight: 8,
   },
+  headerProfileButton: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 2,
+  },
   headerAvatar: {
     width: 42,
     height: 42,
@@ -414,6 +487,7 @@ const styles = StyleSheet.create({
   },
   headerText: {
     flex: 1,
+    marginRight: 8,
   },
   headerName: {
     fontSize: 18,

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   View,
   Text,
@@ -7,21 +7,16 @@ import {
   TouchableOpacity,
   TextInput,
   Alert,
+  KeyboardAvoidingView,
+  Platform,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import {
   Heart,
-  Users,
-  Ruler,
-  Baby,
-  Cigarette,
-  Wine,
-  Church,
   ArrowRight,
   ArrowLeft,
   User,
-  MessageSquare
 } from 'lucide-react-native';
 import {
   DatingPreferences,
@@ -44,6 +39,13 @@ import {
 } from '@/types/DatingPreferences';
 import { colors } from '@/theme/colors';
 
+const MIN_HEIGHT_CM = 120;
+const MAX_HEIGHT_CM = 250;
+const MIN_AGE = 18;
+const MAX_AGE = 100;
+const MIN_DISTANCE_KM = 1;
+const MAX_DISTANCE_KM = 500;
+
 interface PersonalInfo {
   relationshipStatus: RelationshipStatus;
   gender: Gender;
@@ -64,6 +66,30 @@ interface DatingPreferencesFormProps {
   isEditing?: boolean;
 }
 
+function sanitizeDigits(text: string): string {
+  return text.replace(/[^0-9]/g, '');
+}
+
+function parseInteger(text: string): number | null {
+  const trimmed = text.trim();
+  if (trimmed === '') return null;
+  const parsed = Number.parseInt(trimmed, 10);
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
+function formatFeetInches(cm: number): string {
+  const totalInches = Math.round(cm / 2.54);
+  const feet = Math.floor(totalInches / 12);
+  const inches = totalInches % 12;
+  return `${feet}'${inches}"`;
+}
+
+function toPositiveNumber(value: number | undefined | null, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? value
+    : fallback;
+}
+
 export function DatingPreferencesForm({
   onComplete,
   onBack,
@@ -71,13 +97,19 @@ export function DatingPreferencesForm({
   initialPreferences = {},
   isEditing = false,
 }: DatingPreferencesFormProps) {
+  const initialHeightCm = toPositiveNumber(initialPersonalInfo.heightCm, 175);
+  const initialAgeMin = toPositiveNumber(initialPreferences.ageMin, 22);
+  const initialAgeMax = toPositiveNumber(initialPreferences.ageMax, 35);
+  const initialMaxDistanceKm = toPositiveNumber(initialPreferences.maxDistanceKm, 50);
+
   const [currentStep, setCurrentStep] = useState(0);
   const [isSaving, setIsSaving] = useState(false);
+
   const [personalInfo, setPersonalInfo] = useState<PersonalInfo>({
     relationshipStatus: initialPersonalInfo.relationshipStatus || 'single',
     gender: initialPersonalInfo.gender || 'man',
     pronouns: initialPersonalInfo.pronouns || 'he/him',
-    heightCm: initialPersonalInfo.heightCm || 175,
+    heightCm: initialHeightCm,
     bodyType: initialPersonalInfo.bodyType || 'average',
     hasKids: initialPersonalInfo.hasKids || 'no',
     smoking: initialPersonalInfo.smoking || 'never',
@@ -87,9 +119,9 @@ export function DatingPreferencesForm({
 
   const [preferences, setPreferences] = useState<Partial<DatingPreferences>>({
     lookingForGender: initialPreferences.lookingForGender || ['woman'],
-    ageMin: initialPreferences.ageMin || 22,
-    ageMax: initialPreferences.ageMax || 35,
-    maxDistanceKm: initialPreferences.maxDistanceKm || 50,
+    ageMin: initialAgeMin,
+    ageMax: initialAgeMax,
+    maxDistanceKm: initialMaxDistanceKm,
     relationshipStatusPref: initialPreferences.relationshipStatusPref || ['single'],
     heightMinCm: initialPreferences.heightMinCm,
     heightMaxCm: initialPreferences.heightMaxCm,
@@ -100,6 +132,30 @@ export function DatingPreferencesForm({
     religionPref: initialPreferences.religionPref || [],
     dealbreakers: initialPreferences.dealbreakers || [],
   });
+
+  // Raw string drafts so inputs never snap or clamp mid-keystroke
+  const [heightText, setHeightText] = useState(String(initialHeightCm));
+  const [ageMinText, setAgeMinText] = useState(String(initialAgeMin));
+  const [ageMaxText, setAgeMaxText] = useState(String(initialAgeMax));
+  const [maxDistanceText, setMaxDistanceText] = useState(String(initialMaxDistanceKm));
+  const [heightMinText, setHeightMinText] = useState(
+    typeof initialPreferences.heightMinCm === 'number' && initialPreferences.heightMinCm > 0
+      ? String(initialPreferences.heightMinCm)
+      : ''
+  );
+  const [heightMaxText, setHeightMaxText] = useState(
+    typeof initialPreferences.heightMaxCm === 'number' && initialPreferences.heightMaxCm > 0
+      ? String(initialPreferences.heightMaxCm)
+      : ''
+  );
+
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const steps = [
     {
@@ -120,10 +176,6 @@ export function DatingPreferencesForm({
     setPersonalInfo(prev => ({ ...prev, [field]: value }));
   };
 
-  const updatePreferences = (field: keyof DatingPreferences, value: any) => {
-    setPreferences(prev => ({ ...prev, [field]: value }));
-  };
-
   const toggleArrayPreference = (field: keyof DatingPreferences, value: any) => {
     setPreferences(prev => {
       const currentArray = (prev[field] as any[]) || [];
@@ -134,11 +186,26 @@ export function DatingPreferencesForm({
     });
   };
 
+  const validatePersonalHeight = (): number | null => {
+    const parsed = parseInteger(heightText);
+    if (parsed === null || parsed < MIN_HEIGHT_CM || parsed > MAX_HEIGHT_CM) {
+      Alert.alert(
+        'Invalid Height',
+        `Please enter your height between ${MIN_HEIGHT_CM} and ${MAX_HEIGHT_CM} cm.`
+      );
+      return null;
+    }
+    return parsed;
+  };
+
   const handleNext = () => {
     if (currentStep < steps.length - 1) {
+      const validatedHeight = validatePersonalHeight();
+      if (validatedHeight === null) return;
+      updatePersonalInfo('heightCm', validatedHeight);
       setCurrentStep(currentStep + 1);
     } else {
-      handleComplete();
+      void handleComplete();
     }
   };
 
@@ -164,30 +231,145 @@ export function DatingPreferencesForm({
       return;
     }
 
-    if (!preferences.lookingForGender || preferences.lookingForGender.length === 0) {
-      Alert.alert('Missing Preferences', 'Please select who you\'re looking to date');
+    const validatedHeight = validatePersonalHeight();
+    if (validatedHeight === null) {
+      setCurrentStep(0);
       return;
     }
 
-    console.log('DatingPreferencesForm: Completing with data:', {
-      personalInfo,
-      preferences,
-      timestamp: new Date().toISOString()
-    });
+    if (!preferences.lookingForGender || preferences.lookingForGender.length === 0) {
+      Alert.alert('Missing Preferences', "Please select who you're looking to date");
+      return;
+    }
+
+    const ageMin = parseInteger(ageMinText);
+    const ageMax = parseInteger(ageMaxText);
+    if (
+      ageMin === null ||
+      ageMin < MIN_AGE ||
+      ageMin > MAX_AGE ||
+      ageMax === null ||
+      ageMax < MIN_AGE ||
+      ageMax > MAX_AGE
+    ) {
+      Alert.alert(
+        'Invalid Age Range',
+        `Please enter ages between ${MIN_AGE} and ${MAX_AGE}.`
+      );
+      return;
+    }
+
+    if (ageMin > ageMax) {
+      Alert.alert(
+        'Invalid Age Range',
+        'Minimum age cannot be greater than maximum age.'
+      );
+      return;
+    }
+
+    const maxDistanceKm = parseInteger(maxDistanceText);
+    if (
+      maxDistanceKm === null ||
+      maxDistanceKm < MIN_DISTANCE_KM ||
+      maxDistanceKm > MAX_DISTANCE_KM
+    ) {
+      Alert.alert(
+        'Invalid Distance',
+        `Please enter a maximum distance between ${MIN_DISTANCE_KM} and ${MAX_DISTANCE_KM} km.`
+      );
+      return;
+    }
+
+    const heightMinCm = heightMinText.trim() === '' ? undefined : parseInteger(heightMinText);
+    const heightMaxCm = heightMaxText.trim() === '' ? undefined : parseInteger(heightMaxText);
+
+    if (
+      heightMinCm !== undefined &&
+      (heightMinCm === null || heightMinCm < MIN_HEIGHT_CM || heightMinCm > MAX_HEIGHT_CM)
+    ) {
+      Alert.alert(
+        'Invalid Height Preference',
+        `Minimum height must be between ${MIN_HEIGHT_CM} and ${MAX_HEIGHT_CM} cm, or left blank.`
+      );
+      return;
+    }
+
+    if (
+      heightMaxCm !== undefined &&
+      (heightMaxCm === null || heightMaxCm < MIN_HEIGHT_CM || heightMaxCm > MAX_HEIGHT_CM)
+    ) {
+      Alert.alert(
+        'Invalid Height Preference',
+        `Maximum height must be between ${MIN_HEIGHT_CM} and ${MAX_HEIGHT_CM} cm, or left blank.`
+      );
+      return;
+    }
+
+    if (
+      heightMinCm !== undefined &&
+      heightMaxCm !== undefined &&
+      heightMinCm > heightMaxCm
+    ) {
+      Alert.alert(
+        'Invalid Height Preference',
+        'Minimum height cannot be greater than maximum height.'
+      );
+      return;
+    }
+
+    const finalPersonalInfo: PersonalInfo = {
+      ...personalInfo,
+      heightCm: validatedHeight,
+    };
+
+    const finalPreferences: Partial<DatingPreferences> = {
+      ...preferences,
+      ageMin,
+      ageMax,
+      maxDistanceKm,
+      heightMinCm,
+      heightMaxCm,
+    };
+
+    setPersonalInfo(finalPersonalInfo);
+    setPreferences(finalPreferences);
 
     setIsSaving(true);
-
     try {
-      await onComplete(personalInfo, preferences);
+      await onComplete(finalPersonalInfo, finalPreferences);
     } catch (error) {
       console.error('DatingPreferencesForm: Error during completion:', error);
       Alert.alert('Error', 'Failed to save preferences. Please try again.');
-      setIsSaving(false);
+    } finally {
+      if (mountedRef.current) {
+        setIsSaving(false);
+      }
     }
   };
 
+  const parsedHeightPreview = parseInteger(heightText);
+  const heightPreviewLabel =
+    parsedHeightPreview !== null &&
+    parsedHeightPreview >= MIN_HEIGHT_CM &&
+    parsedHeightPreview <= MAX_HEIGHT_CM
+      ? `(${formatFeetInches(parsedHeightPreview)})`
+      : `(${MIN_HEIGHT_CM}–${MAX_HEIGHT_CM} cm)`;
+
+  const getHeightHint = (text: string): string => {
+    if (text.trim() === '') return '';
+    const parsed = parseInteger(text);
+    if (parsed !== null && parsed >= MIN_HEIGHT_CM && parsed <= MAX_HEIGHT_CM) {
+      return formatFeetInches(parsed);
+    }
+    return `${MIN_HEIGHT_CM}–${MAX_HEIGHT_CM} cm`;
+  };
+
   const renderPersonalInfoStep = () => (
-    <ScrollView style={styles.stepContent} showsVerticalScrollIndicator={false}>
+    <ScrollView
+      style={styles.stepContent}
+      contentContainerStyle={styles.stepContentContainer}
+      keyboardShouldPersistTaps="handled"
+      showsVerticalScrollIndicator={false}>
       {/* Relationship Status */}
       <View style={styles.section}>
         <Text style={styles.sectionTitle}>Relationship Status</Text>
@@ -266,18 +448,15 @@ export function DatingPreferencesForm({
         <View style={styles.heightContainer}>
           <TextInput
             style={styles.heightInput}
-            value={personalInfo.heightCm.toString()}
-            onChangeText={(text) => {
-              const height = parseInt(text) || 175;
-              updatePersonalInfo('heightCm', Math.max(120, Math.min(250, height)));
-            }}
-            keyboardType="numeric"
+            value={heightText}
+            onChangeText={(text) => setHeightText(sanitizeDigits(text))}
+            keyboardType="number-pad"
+            maxLength={3}
             placeholder="175"
+            placeholderTextColor="#999"
           />
           <Text style={styles.heightUnit}>cm</Text>
-          <Text style={styles.heightFeet}>
-            ({Math.floor(personalInfo.heightCm / 30.48)}'{Math.round((personalInfo.heightCm % 30.48) / 2.54)}")
-          </Text>
+          <Text style={styles.heightFeet}>{heightPreviewLabel}</Text>
         </View>
       </View>
 
@@ -402,7 +581,11 @@ export function DatingPreferencesForm({
   );
 
   const renderPreferencesStep = () => (
-    <ScrollView style={styles.stepContent} showsVerticalScrollIndicator={false}>
+    <ScrollView
+      style={styles.stepContent}
+      contentContainerStyle={styles.stepContentContainer}
+      keyboardShouldPersistTaps="handled"
+      showsVerticalScrollIndicator={false}>
       {/* Looking For */}
       <View style={styles.section}>
         <Text style={styles.sectionTitle}>Looking to Date</Text>
@@ -436,12 +619,12 @@ export function DatingPreferencesForm({
             <Text style={styles.rangeLabel}>Min</Text>
             <TextInput
               style={styles.rangeTextInput}
-              value={preferences.ageMin?.toString() || '18'}
-              onChangeText={(text) => {
-                const age = parseInt(text) || 18;
-                updatePreferences('ageMin', Math.max(18, Math.min(100, age)));
-              }}
-              keyboardType="numeric"
+              value={ageMinText}
+              onChangeText={(text) => setAgeMinText(sanitizeDigits(text))}
+              keyboardType="number-pad"
+              maxLength={3}
+              placeholder="18"
+              placeholderTextColor="#999"
             />
           </View>
           <Text style={styles.rangeSeparator}>to</Text>
@@ -449,12 +632,12 @@ export function DatingPreferencesForm({
             <Text style={styles.rangeLabel}>Max</Text>
             <TextInput
               style={styles.rangeTextInput}
-              value={preferences.ageMax?.toString() || '35'}
-              onChangeText={(text) => {
-                const age = parseInt(text) || 35;
-                updatePreferences('ageMax', Math.max(18, Math.min(100, age)));
-              }}
-              keyboardType="numeric"
+              value={ageMaxText}
+              onChangeText={(text) => setAgeMaxText(sanitizeDigits(text))}
+              keyboardType="number-pad"
+              maxLength={3}
+              placeholder="35"
+              placeholderTextColor="#999"
             />
           </View>
         </View>
@@ -466,14 +649,16 @@ export function DatingPreferencesForm({
         <View style={styles.distanceContainer}>
           <TextInput
             style={styles.distanceInput}
-            value={preferences.maxDistanceKm?.toString() || '50'}
-            onChangeText={(text) => {
-              const distance = parseInt(text) || 50;
-              updatePreferences('maxDistanceKm', Math.max(1, Math.min(500, distance)));
-            }}
-            keyboardType="numeric"
+            value={maxDistanceText}
+            onChangeText={(text) => setMaxDistanceText(sanitizeDigits(text))}
+            keyboardType="number-pad"
+            maxLength={3}
+            placeholder="50"
+            placeholderTextColor="#999"
           />
-          <Text style={styles.distanceUnit}>km</Text>
+          <Text style={styles.distanceUnit}>
+            km ({MIN_DISTANCE_KM}–{MAX_DISTANCE_KM})
+          </Text>
         </View>
       </View>
 
@@ -482,31 +667,31 @@ export function DatingPreferencesForm({
         <Text style={styles.sectionTitle}>Height Preference (Optional)</Text>
         <View style={styles.rangeContainer}>
           <View style={styles.rangeInput}>
-            <Text style={styles.rangeLabel}>Min</Text>
+            <Text style={styles.rangeLabel}>Min (cm)</Text>
             <TextInput
               style={styles.rangeTextInput}
-              value={preferences.heightMinCm?.toString() || ''}
-              onChangeText={(text) => {
-                const height = text ? parseInt(text) : undefined;
-                updatePreferences('heightMinCm', height ? Math.max(120, Math.min(250, height)) : undefined);
-              }}
-              keyboardType="numeric"
+              value={heightMinText}
+              onChangeText={(text) => setHeightMinText(sanitizeDigits(text))}
+              keyboardType="number-pad"
+              maxLength={3}
               placeholder="Any"
+              placeholderTextColor="#999"
             />
+            <Text style={styles.rangeHint}>{getHeightHint(heightMinText)}</Text>
           </View>
           <Text style={styles.rangeSeparator}>to</Text>
           <View style={styles.rangeInput}>
-            <Text style={styles.rangeLabel}>Max</Text>
+            <Text style={styles.rangeLabel}>Max (cm)</Text>
             <TextInput
               style={styles.rangeTextInput}
-              value={preferences.heightMaxCm?.toString() || ''}
-              onChangeText={(text) => {
-                const height = text ? parseInt(text) : undefined;
-                updatePreferences('heightMaxCm', height ? Math.max(120, Math.min(250, height)) : undefined);
-              }}
-              keyboardType="numeric"
+              value={heightMaxText}
+              onChangeText={(text) => setHeightMaxText(sanitizeDigits(text))}
+              keyboardType="number-pad"
+              maxLength={3}
               placeholder="Any"
+              placeholderTextColor="#999"
             />
+            <Text style={styles.rangeHint}>{getHeightHint(heightMaxText)}</Text>
           </View>
         </View>
       </View>
@@ -647,6 +832,8 @@ export function DatingPreferencesForm({
     }
   };
 
+  const finalButtonLabel = isEditing ? 'Save' : 'Complete';
+
   return (
     <LinearGradient
       colors={colors.gradient.hero}
@@ -657,7 +844,7 @@ export function DatingPreferencesForm({
           <TouchableOpacity onPress={handleBack} style={styles.backButton}>
             <ArrowLeft size={24} color="white" />
           </TouchableOpacity>
-          
+
           <View style={styles.headerCenter}>
             <View style={styles.progressContainer}>
               {steps.map((_, index) => (
@@ -687,26 +874,33 @@ export function DatingPreferencesForm({
           <Text style={styles.stepSubtitle}>{steps[currentStep].subtitle}</Text>
         </View>
 
-        {/* Content */}
-        <View style={styles.content}>
-          {renderStepContent()}
-        </View>
+        {/* Content & Footer */}
+        <KeyboardAvoidingView
+          style={styles.keyboardArea}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+          <View style={styles.content}>
+            {renderStepContent()}
+          </View>
 
-        {/* Footer */}
-        <View style={styles.footer}>
-          <TouchableOpacity
-            style={[
-              styles.nextButton,
-              isSaving && styles.nextButtonDisabled
-            ]}
-            onPress={handleNext}
-            disabled={isSaving}>
-            <Text style={styles.nextButtonText}>
-              {isSaving ? 'Saving...' : (currentStep === steps.length - 1 ? 'Complete' : 'Next')}
-            </Text>
-            {!isSaving && <ArrowRight size={20} color="white" />}
-          </TouchableOpacity>
-        </View>
+          <View style={styles.footer}>
+            <TouchableOpacity
+              style={[
+                styles.nextButton,
+                isSaving && styles.nextButtonDisabled,
+              ]}
+              onPress={handleNext}
+              disabled={isSaving}>
+              <Text style={styles.nextButtonText}>
+                {isSaving
+                  ? 'Saving...'
+                  : currentStep === steps.length - 1
+                    ? finalButtonLabel
+                    : 'Next'}
+              </Text>
+              {!isSaving && <ArrowRight size={20} color="white" />}
+            </TouchableOpacity>
+          </View>
+        </KeyboardAvoidingView>
       </SafeAreaView>
     </LinearGradient>
   );
@@ -730,7 +924,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   headerRight: {
-    width: 40, // Balance the back button
+    width: 40,
   },
   progressContainer: {
     flexDirection: 'row',
@@ -777,6 +971,9 @@ const styles = StyleSheet.create({
     color: 'rgba(255,255,255,0.8)',
     textAlign: 'center',
   },
+  keyboardArea: {
+    flex: 1,
+  },
   content: {
     flex: 1,
     backgroundColor: 'white',
@@ -787,6 +984,9 @@ const styles = StyleSheet.create({
     flex: 1,
     paddingHorizontal: 20,
     paddingTop: 20,
+  },
+  stepContentContainer: {
+    paddingBottom: 24,
   },
   section: {
     marginBottom: 32,
@@ -860,7 +1060,7 @@ const styles = StyleSheet.create({
   },
   rangeContainer: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     gap: 16,
   },
   rangeInput: {
@@ -882,13 +1082,21 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontFamily: 'Inter-SemiBold',
     color: '#333',
-    width: 80,
+    width: 84,
     textAlign: 'center',
+  },
+  rangeHint: {
+    marginTop: 4,
+    minHeight: 16,
+    fontSize: 12,
+    fontFamily: 'Inter-Regular',
+    color: '#999',
   },
   rangeSeparator: {
     fontSize: 16,
     fontFamily: 'Inter-Medium',
     color: '#666',
+    marginTop: 36,
   },
   distanceContainer: {
     flexDirection: 'row',

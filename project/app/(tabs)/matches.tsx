@@ -15,12 +15,15 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { MatchCard } from '@/components/MatchCard';
-import { Match, User } from '@/types/User';
+import { Match } from '@/types/User';
 import { useAuth } from '@/hooks/useAuth';
 import { useProximityMatching, ProximityMatch } from '@/hooks/useProximityMatching';
 import { matchingService } from '@/services/MatchingService';
-// Match the exact filename casing in services/ (e.g., MessagingService vs messagingservice)
-import { messagingService, MatchMessageSummary } from '@/services/MessagingService';
+import {
+  messagingService,
+  MatchMessageSummary,
+  mapProfileRowToUser,
+} from '@/services/MessagingService';
 import {
   Heart,
   Users,
@@ -29,51 +32,17 @@ import {
   Star,
   X,
   MessageCircle,
+  User as UserIcon,
 } from 'lucide-react-native';
 import { colors } from '@/theme/colors';
 
-interface ProfilePhotoRow {
-  id?: number;
-  photo_url?: string;
-  is_primary?: boolean;
-  photo_order?: number;
-}
-
 type InteractionAction = 'like' | 'super_like' | 'pass';
 
-function mapProfileToUser(profile: any): User {
-  const rawPhotos: ProfilePhotoRow[] = Array.isArray(profile.profile_photos)
-    ? profile.profile_photos
-    : [];
-
-  const photoUrls = [...rawPhotos]
-    .sort(
-      (a, b) =>
-        Number(Boolean(b.is_primary)) - Number(Boolean(a.is_primary)) ||
-        (a.photo_order ?? 0) - (b.photo_order ?? 0) ||
-        (a.id ?? 0) - (b.id ?? 0)
-    )
-    .map(photo => photo.photo_url)
-    .filter((url): url is string => Boolean(url));
-
-  const fallbackPhotos = Array.isArray(profile.photos)
-    ? profile.photos
-        .map((photo: string | ProfilePhotoRow) =>
-          typeof photo === 'string' ? photo : photo?.photo_url
-        )
-        .filter((url: string | undefined): url is string => Boolean(url))
-    : [];
-
-  return {
-    ...profile,
-    id: profile.id,
-    name: profile.name || profile.full_name || profile.display_name || 'Khem User',
-    age: typeof profile.age === 'number' ? profile.age : 0,
-    bio: profile.bio || '',
-    photos: photoUrls.length > 0 ? photoUrls : fallbackPhotos,
-    interests: Array.isArray(profile.interests) ? profile.interests : [],
-    location: profile.location_name || profile.location || '',
-  } as unknown as User;
+function getFirstPhotoUri(photos: unknown): string | undefined {
+  if (!Array.isArray(photos)) return undefined;
+  return photos.find(
+    (url): url is string => typeof url === 'string' && url.length > 0
+  );
 }
 
 export default function MatchesScreen() {
@@ -148,7 +117,7 @@ export default function MatchesScreen() {
         .filter(row => Boolean(row.otherProfile))
         .map(row => ({
           id: row.id,
-          user: mapProfileToUser(row.otherProfile),
+          user: mapProfileRowToUser(row.otherProfile),
           matchedAt: row.matched_at ? new Date(row.matched_at) : new Date(),
         }));
 
@@ -197,10 +166,6 @@ export default function MatchesScreen() {
     setRefreshing(false);
   }, [loadMatches]);
 
-  const handleMatchPress = (match: Match) => {
-    setSelectedMatch(match);
-  };
-
   const handleProximityPress = (pm: ProximityMatch) => {
     setSelectedMatch({
       id: `proximity-${pm.id}`,
@@ -214,6 +179,14 @@ export default function MatchesScreen() {
     router.push({
       pathname: '/chat/[matchId]',
       params: { matchId },
+    } as any);
+  };
+
+  const handleOpenProfile = (profileId: string) => {
+    setSelectedMatch(null);
+    router.push({
+      pathname: '/profile/[profileId]',
+      params: { profileId },
     } as any);
   };
 
@@ -370,7 +343,7 @@ export default function MatchesScreen() {
                     showsHorizontalScrollIndicator={false}
                     contentContainerStyle={styles.matchesRow}>
                     {proximityMatches.map(pm => {
-                      const avatarUri = pm.photos?.[0];
+                      const avatarUri = getFirstPhotoUri(pm.photos);
                       const initial = (pm.name || 'K').charAt(0).toUpperCase();
                       return (
                         <TouchableOpacity
@@ -420,7 +393,7 @@ export default function MatchesScreen() {
                         <MatchCard
                           key={match.id}
                           match={match}
-                          onPress={() => handleMatchPress(match)}
+                          onPress={() => handleOpenProfile(match.user.id)}
                         />
                       ))}
                     </ScrollView>
@@ -430,7 +403,7 @@ export default function MatchesScreen() {
                     <Text style={styles.sectionTitle}>Messages</Text>
                     <View style={styles.messagesContainer}>
                       {messageSortedMatches.map(match => {
-                        const avatarUri = match.user.photos?.[0];
+                        const avatarUri = getFirstPhotoUri(match.user.photos);
                         const initial = (match.user.name || 'K').charAt(0).toUpperCase();
                         const summary = messageSummaries[match.id];
                         const lastMessage = summary?.lastMessage;
@@ -517,57 +490,78 @@ export default function MatchesScreen() {
                   ? `${selectedMatch.user.name} — Encounter details`
                   : 'Shared encounter details'}
               </Text>
-              {selectedProximityMatch ? (
-                <>
-                  {selectedProximityMatch.proximityScore.lastVenue && (
-                    <>
-                      <Text style={styles.venueName}>
-                        {selectedProximityMatch.proximityScore.lastVenue.name}
-                      </Text>
-                      <Text style={styles.venueAddress}>
-                        {selectedProximityMatch.proximityScore.lastVenue.address},{' '}
-                        {selectedProximityMatch.proximityScore.lastVenue.city}
-                      </Text>
-                    </>
-                  )}
-                  <Text style={styles.encounterMetric}>
-                    Detection method:{' '}
-                    {selectedProximityMatch.encounterMethod.toUpperCase()}
-                  </Text>
-                  <Text style={styles.encounterMetric}>
-                    Encounters logged:{' '}
-                    {selectedProximityMatch.proximityScore.totalEncounters}
-                  </Text>
-                  <Text style={styles.encounterMetric}>
-                    Estimated distance:{' '}
-                    {getDistanceRange(
-                      selectedProximityMatch.proximityScore.averageDistance
-                    )}
-                  </Text>
-                  <Text style={styles.encounterMetric}>
-                    Time nearby:{' '}
-                    {formatDuration(
-                      selectedProximityMatch.proximityScore.lastEncounterDuration
-                    )}
-                  </Text>
-                  <Text style={styles.encounterMetric}>
-                    Most recent:{' '}
-                    {selectedProximityMatch.proximityScore.lastEncounter.toLocaleString()}
-                  </Text>
-                  {(selectedProximityMatch.proximityScore.sharedLocations || []).map(
-                    location => (
-                      <View key={location.venueId} style={styles.sharedLocation}>
-                        <Text style={styles.venueName}>{location.venue.name}</Text>
-                        <Text style={styles.venueAddress}>
-                          {location.venue.address}, {location.venue.city}
-                        </Text>
-                        <Text style={styles.encounterMetric}>
-                          {location.visitCount} shared visits
-                        </Text>
-                      </View>
-                    )
-                  )}
 
+              <ScrollView
+                showsVerticalScrollIndicator={false}
+                bounces={false}
+                contentContainerStyle={styles.modalScrollContent}>
+                {selectedProximityMatch ? (
+                  <>
+                    {selectedProximityMatch.proximityScore.lastVenue && (
+                      <>
+                        <Text style={styles.venueName}>
+                          {selectedProximityMatch.proximityScore.lastVenue.name}
+                        </Text>
+                        <Text style={styles.venueAddress}>
+                          {selectedProximityMatch.proximityScore.lastVenue.address},{' '}
+                          {selectedProximityMatch.proximityScore.lastVenue.city}
+                        </Text>
+                      </>
+                    )}
+                    <Text style={styles.encounterMetric}>
+                      Detection method:{' '}
+                      {selectedProximityMatch.encounterMethod.toUpperCase()}
+                    </Text>
+                    <Text style={styles.encounterMetric}>
+                      Encounters logged:{' '}
+                      {selectedProximityMatch.proximityScore.totalEncounters}
+                    </Text>
+                    <Text style={styles.encounterMetric}>
+                      Estimated distance:{' '}
+                      {getDistanceRange(
+                        selectedProximityMatch.proximityScore.averageDistance
+                      )}
+                    </Text>
+                    <Text style={styles.encounterMetric}>
+                      Time nearby:{' '}
+                      {formatDuration(
+                        selectedProximityMatch.proximityScore.lastEncounterDuration
+                      )}
+                    </Text>
+                    <Text style={styles.encounterMetric}>
+                      Most recent:{' '}
+                      {selectedProximityMatch.proximityScore.lastEncounter.toLocaleString()}
+                    </Text>
+                    {(selectedProximityMatch.proximityScore.sharedLocations || []).map(
+                      location => (
+                        <View key={location.venueId} style={styles.sharedLocation}>
+                          <Text style={styles.venueName}>{location.venue.name}</Text>
+                          <Text style={styles.venueAddress}>
+                            {location.venue.address}, {location.venue.city}
+                          </Text>
+                          <Text style={styles.encounterMetric}>
+                            {location.visitCount} shared visits
+                          </Text>
+                        </View>
+                      )
+                    )}
+                  </>
+                ) : (
+                  <Text style={styles.venueAddress}>
+                    No verified shared-encounter details are available for this match.
+                  </Text>
+                )}
+
+                {selectedMatch?.user.id ? (
+                  <TouchableOpacity
+                    style={styles.viewProfileButton}
+                    onPress={() => handleOpenProfile(selectedMatch.user.id)}>
+                    <UserIcon size={18} color={colors.accent} />
+                    <Text style={styles.viewProfileButtonText}>View Full Profile</Text>
+                  </TouchableOpacity>
+                ) : null}
+
+                {selectedProximityMatch ? (
                   <View style={styles.actionSection}>
                     {matchedEntry ? (
                       <>
@@ -581,7 +575,7 @@ export default function MatchesScreen() {
                           style={styles.sendMessageButton}
                           onPress={() => handleOpenChat(matchedEntry.id)}>
                           <MessageCircle size={18} color="white" />
-                          <Text style={styles.sendMessageButtonText}>
+                          <Text style={styles.sendMessageButtonText} numberOfLines={1}>
                             Message {matchedEntry.user.name}
                           </Text>
                         </TouchableOpacity>
@@ -665,26 +659,19 @@ export default function MatchesScreen() {
                       </View>
                     )}
                   </View>
-                </>
-              ) : (
-                <>
-                  <Text style={styles.venueAddress}>
-                    No verified shared-encounter details are available for this match.
-                  </Text>
-                  {matchedEntry && (
-                    <View style={styles.actionSection}>
-                      <TouchableOpacity
-                        style={styles.sendMessageButton}
-                        onPress={() => handleOpenChat(matchedEntry.id)}>
-                        <MessageCircle size={18} color="white" />
-                        <Text style={styles.sendMessageButtonText}>
-                          Message {matchedEntry.user.name}
-                        </Text>
-                      </TouchableOpacity>
-                    </View>
-                  )}
-                </>
-              )}
+                ) : matchedEntry ? (
+                  <View style={styles.actionSection}>
+                    <TouchableOpacity
+                      style={styles.sendMessageButton}
+                      onPress={() => handleOpenChat(matchedEntry.id)}>
+                      <MessageCircle size={18} color="white" />
+                      <Text style={styles.sendMessageButtonText} numberOfLines={1}>
+                        Message {matchedEntry.user.name}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                ) : null}
+              </ScrollView>
             </View>
           </View>
         </Modal>
@@ -895,6 +882,10 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
     minHeight: 260,
+    maxHeight: '85%',
+  },
+  modalScrollContent: {
+    paddingBottom: 8,
   },
   modalClose: {
     alignSelf: 'flex-end',
@@ -934,6 +925,24 @@ const styles = StyleSheet.create({
     borderTopColor: '#eee',
     paddingTop: 12,
     marginTop: 4,
+  },
+  viewProfileButton: {
+    marginTop: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: '#f6f6f9',
+    borderWidth: 1,
+    borderColor: colors.accent,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    borderRadius: 14,
+  },
+  viewProfileButtonText: {
+    fontSize: 15,
+    fontFamily: 'Inter-SemiBold',
+    color: colors.accent,
   },
   actionSection: {
     marginTop: 16,
@@ -995,6 +1004,7 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontFamily: 'Inter-SemiBold',
     color: 'white',
+    flexShrink: 1,
   },
   statusBanner: {
     flexDirection: 'row',
@@ -1025,6 +1035,7 @@ function getDistanceRange(distance: number): string {
 }
 
 function formatDuration(durationSeconds: number): string {
+  if (!Number.isFinite(durationSeconds) || durationSeconds < 0) return 'unknown';
   if (durationSeconds < 60) return 'less than a minute';
   return `about ${Math.round(durationSeconds / 60)} minutes`;
 }

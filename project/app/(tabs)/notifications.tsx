@@ -13,8 +13,17 @@ import {
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { LinearGradient } from 'expo-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useFocusEffect } from 'expo-router';
-import { Bell, Heart, MessageCircle, Zap, Check, X, Star } from 'lucide-react-native';
+import { useFocusEffect, useRouter } from 'expo-router';
+import {
+  Bell,
+  Heart,
+  MessageCircle,
+  Zap,
+  Check,
+  X,
+  Star,
+  ChevronRight,
+} from 'lucide-react-native';
 import { notificationService } from '@/services/NotificationService';
 import { matchingService } from '@/services/MatchingService';
 import { useAuth } from '@/hooks/useAuth';
@@ -78,6 +87,7 @@ function parseSafeDate(value: Date | string | null | undefined): Date {
 }
 
 export default function NotificationsScreen() {
+  const router = useRouter();
   const { user } = useAuth();
   const { proximityMatches, updateProximityMatches, isDemoMode } = useProximityMatching();
 
@@ -103,6 +113,7 @@ export default function NotificationsScreen() {
   const readIdsRef = useRef<string[]>([]);
   const dismissedIdsRef = useRef<string[]>([]);
   const submittingRef = useRef(false);
+  const requestIdRef = useRef(0);
 
   const persistState = useCallback(
     async (nextReadIds: string[], nextDismissedIds: string[]) => {
@@ -126,16 +137,20 @@ export default function NotificationsScreen() {
   }, []);
 
   const loadNotifications = useCallback(async () => {
+    const requestId = ++requestIdRef.current;
+
     if (!user?.id) {
-      setMatchItems([]);
-      setLikeItems([]);
-      setInteractionsByProfile({});
-      readIdsRef.current = [];
-      dismissedIdsRef.current = [];
-      setReadIds([]);
-      setDismissedIds([]);
-      setErrorMessage(null);
-      setLoading(false);
+      if (requestId === requestIdRef.current) {
+        setMatchItems([]);
+        setLikeItems([]);
+        setInteractionsByProfile({});
+        readIdsRef.current = [];
+        dismissedIdsRef.current = [];
+        setReadIds([]);
+        setDismissedIds([]);
+        setErrorMessage(null);
+        setLoading(false);
+      }
       return;
     }
 
@@ -150,6 +165,8 @@ export default function NotificationsScreen() {
           matchingService.getInteractionHistory(user.id),
           updateProximityMatches(),
         ]);
+
+      if (requestId !== requestIdRef.current) return;
 
       if (storedRaw) {
         try {
@@ -235,17 +252,23 @@ export default function NotificationsScreen() {
         setErrorMessage(`Could not load ${errors.join(' or ')} right now.`);
       }
     } catch (err) {
+      if (requestId !== requestIdRef.current) return;
       console.error('Failed to load notifications:', err);
       setErrorMessage('Could not load notifications right now.');
     } finally {
-      setLoading(false);
+      if (requestId === requestIdRef.current) {
+        setLoading(false);
+      }
     }
   }, [user?.id, updateProximityMatches]);
 
   useFocusEffect(
     useCallback(() => {
       loadSettings();
-      loadNotifications();
+      void loadNotifications();
+      return () => {
+        requestIdRef.current += 1;
+      };
     }, [loadSettings, loadNotifications])
   );
 
@@ -272,6 +295,9 @@ export default function NotificationsScreen() {
         message: `You and ${match.name} liked each other.`,
         timestamp: match.timestamp,
         read: readSet.has(id),
+        targetProfileId: match.otherId,
+        targetName: match.name,
+        isMatched: true,
       });
     }
 
@@ -375,6 +401,27 @@ export default function NotificationsScreen() {
     [persistState]
   );
 
+  const handleNotificationPress = useCallback(
+    (notification: NotificationItem) => {
+      markAsRead(notification.id);
+      if (!notification.targetProfileId) return;
+
+      if (notification.isDemo) {
+        Alert.alert(
+          'Sample scenario',
+          'Sample Smart Matches are only for previewing the UI and do not have a live profile.'
+        );
+        return;
+      }
+
+      router.push({
+        pathname: '/profile/[profileId]',
+        params: { profileId: notification.targetProfileId },
+      } as any);
+    },
+    [markAsRead, router]
+  );
+
   const handleNotificationAction = useCallback(
     async (notification: NotificationItem, action: NotificationAction) => {
       if (!user?.id || !notification.targetProfileId || submittingRef.current) return;
@@ -423,8 +470,27 @@ export default function NotificationsScreen() {
         }
 
         if (result.match) {
+          const newMatchId = result.match.id;
           await loadNotifications();
-          Alert.alert("It's a Match!", `You and ${targetName} liked each other.`);
+          Alert.alert(
+            "It's a Match!",
+            `You and ${targetName} liked each other.`,
+            [
+              { text: 'Keep browsing', style: 'cancel' },
+              ...(newMatchId
+                ? [
+                    {
+                      text: 'Send Message',
+                      onPress: () =>
+                        router.push({
+                          pathname: '/chat/[matchId]',
+                          params: { matchId: newMatchId },
+                        } as any),
+                    },
+                  ]
+                : []),
+            ]
+          );
         } else {
           if (notification.actionKind === 'incoming_like') {
             await loadNotifications();
@@ -442,7 +508,7 @@ export default function NotificationsScreen() {
         setSubmitting(null);
       }
     },
-    [user?.id, markAsRead, loadNotifications]
+    [user?.id, markAsRead, loadNotifications, router]
   );
 
   const updateSetting = (key: keyof NotificationSettings, value: boolean) => {
@@ -601,15 +667,19 @@ export default function NotificationsScreen() {
                   submitting?.notificationId === notification.id &&
                   submitting.action === 'like';
                 const actionsDisabled = submitting !== null;
+                const canOpenProfile = Boolean(
+                  notification.targetProfileId && !notification.isDemo
+                );
 
                 return (
                   <TouchableOpacity
                     key={notification.id}
+                    activeOpacity={canOpenProfile ? 0.75 : 1}
                     style={[
                       styles.notificationItem,
                       !notification.read && styles.unreadNotification,
                     ]}
-                    onPress={() => markAsRead(notification.id)}>
+                    onPress={() => handleNotificationPress(notification)}>
                     <View style={styles.notificationContent}>
                       <View style={styles.notificationHeader}>
                         <View style={styles.notificationLeft}>
@@ -632,9 +702,14 @@ export default function NotificationsScreen() {
                         </View>
                       </View>
 
-                      <Text style={styles.notificationMessage}>
-                        {notification.message}
-                      </Text>
+                      <View style={styles.notificationMessageRow}>
+                        <Text style={styles.notificationMessage}>
+                          {notification.message}
+                        </Text>
+                        {canOpenProfile && (
+                          <ChevronRight size={16} color="#bbb" />
+                        )}
+                      </View>
 
                       {notification.actionKind && (
                         <View style={styles.actionSection}>
@@ -888,7 +963,13 @@ const styles = StyleSheet.create({
   deleteButton: {
     padding: 4,
   },
+  notificationMessageRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
   notificationMessage: {
+    flex: 1,
     fontSize: 14,
     fontFamily: 'Inter-Regular',
     color: '#666',
