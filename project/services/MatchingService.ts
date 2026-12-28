@@ -22,6 +22,10 @@ class MatchingService {
     return supabase;
   }
 
+  private sortProfileIds(idA: string, idB: string): [string, string] {
+    return idA.toLowerCase() <= idB.toLowerCase() ? [idA, idB] : [idB, idA];
+  }
+
   async likeProfile(fromProfileId: string, toProfileId: string): Promise<{ match: Match | null; error: Error | null }> {
     try {
       // Create the interaction
@@ -38,14 +42,15 @@ class MatchingService {
       }
 
       // Check if a match was created (the trigger handles this)
-      const [profile1Id, profile2Id] = [fromProfileId, toProfileId].sort();
+      const [profile1Id, profile2Id] = this.sortProfileIds(fromProfileId, toProfileId);
       const { data: match, error: matchError } = await this.client
         .from('matches')
         .select('*')
-        .or(`and(profile1_id.eq.${profile1Id},profile2_id.eq.${profile2Id})`)
-        .single();
+        .eq('profile1_id', profile1Id)
+        .eq('profile2_id', profile2Id)
+        .maybeSingle();
 
-      if (matchError && matchError.code !== 'PGRST116') { // PGRST116 = no rows returned
+      if (matchError) {
         return { match: null, error: matchError };
       }
 
@@ -71,14 +76,15 @@ class MatchingService {
       }
 
       // Check if a match was created
-      const [profile1Id, profile2Id] = [fromProfileId, toProfileId].sort();
+      const [profile1Id, profile2Id] = this.sortProfileIds(fromProfileId, toProfileId);
       const { data: match, error: matchError } = await this.client
         .from('matches')
         .select('*')
-        .or(`and(profile1_id.eq.${profile1Id},profile2_id.eq.${profile2Id})`)
-        .single();
+        .eq('profile1_id', profile1Id)
+        .eq('profile2_id', profile2Id)
+        .maybeSingle();
 
-      if (matchError && matchError.code !== 'PGRST116') {
+      if (matchError) {
         return { match: null, error: matchError };
       }
 
@@ -115,7 +121,7 @@ class MatchingService {
             name,
             age,
             bio,
-            location,
+            location_name,
             occupation,
             verified,
             interests,
@@ -126,7 +132,7 @@ class MatchingService {
             name,
             age,
             bio,
-            location,
+            location_name,
             occupation,
             verified,
             interests,
@@ -141,11 +147,19 @@ class MatchingService {
         return { matches: [], error };
       }
 
-      // Add the other profile for easier access
-      const matchesWithOtherProfile = matches?.map(match => ({
-        ...match,
-        otherProfile: match.profile1_id === profileId ? match.profile2 : match.profile1,
-      })) || [];
+      // Add the other profile for easier access, normalizing location_name -> location
+      const matchesWithOtherProfile = (matches || []).map(match => {
+        const rawOther = match.profile1_id === profileId ? match.profile2 : match.profile1;
+        return {
+          ...match,
+          otherProfile: rawOther
+            ? {
+                ...rawOther,
+                location: (rawOther as any).location_name || '',
+              }
+            : null,
+        };
+      });
 
       return { matches: matchesWithOtherProfile, error: null };
     } catch (error) {
@@ -219,29 +233,41 @@ class MatchingService {
       }
 
       // Combine profiles with their proximity scores
-      const proximityMatches = profiles?.map(profile => {
+      const proximityMatches = (profiles || []).map(profile => {
         const score = scores.find(s => s.userId === profile.id);
-        const photos: ProfilePhoto[] = profile.profile_photos || [];
+        const rawScore = score as Record<string, any> | undefined;
+        const photos: ProfilePhoto[] = Array.isArray(profile.profile_photos)
+          ? profile.profile_photos
+          : [];
+
         return {
           ...profile,
-          photos: photos
+          location: (profile as any).location_name || '',
+          photos: [...photos]
             .sort(
               (a, b) =>
-                Number(b.is_primary) - Number(a.is_primary) ||
-                a.photo_order - b.photo_order ||
-                a.id - b.id
+                Number(Boolean(b.is_primary)) - Number(Boolean(a.is_primary)) ||
+                (a.photo_order ?? 0) - (b.photo_order ?? 0) ||
+                (a.id ?? 0) - (b.id ?? 0)
             )
-            .map(photo => photo.photo_url),
+            .map(photo => photo.photo_url)
+            .filter((url): url is string => Boolean(url)),
           proximityScore: {
             ...score,
-            score: score?.totalScore || 0,
-            totalEncounters: score?.breakdown.frequency || 0,
-            averageDistance: 50, // Mock data
-            lastEncounter: new Date(),
+            score: score?.totalScore ?? 0,
+            totalEncounters:
+              typeof rawScore?.totalEncounters === 'number' ? rawScore.totalEncounters : 0,
+            totalDuration:
+              typeof rawScore?.totalDuration === 'number' ? rawScore.totalDuration : 0,
+            averageDistance:
+              typeof rawScore?.averageDistance === 'number' ? rawScore.averageDistance : -1,
+            lastEncounter: rawScore?.lastEncounter
+              ? new Date(rawScore.lastEncounter)
+              : new Date(),
           },
           matchReason: this.generateMatchReason(score),
         };
-      }) || [];
+      });
 
       return { matches: proximityMatches, error: null };
     } catch (error) {
@@ -254,8 +280,9 @@ class MatchingService {
 
     if (score.preferenceScore > 80) {
       return `High compatibility match (${score.preferenceScore}% preference match)`;
-    } else if (score.interestScore > 30) {
-      return `You share ${Math.floor(score.interestScore / 8)} interests in common`;
+    } else if (score.interestScore >= 15) {
+      const sharedCount = Math.max(1, Math.round(score.interestScore / 15));
+      return `You share ${sharedCount} ${sharedCount === 1 ? 'interest' : 'interests'} in common`;
     } else if (score.proximityScore > 70) {
       return 'You were in the same area recently';
     } else {
@@ -274,7 +301,7 @@ class MatchingService {
             name,
             age,
             bio,
-            location,
+            location_name,
             occupation,
             verified,
             interests,

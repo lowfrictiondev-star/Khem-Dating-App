@@ -208,15 +208,6 @@ class BluetoothService {
 
 
   private handleDeviceDiscovered(device: any): void {
-    console.log('📡 BLE seen:', {
-      id: device.id,
-      name: device.name,
-      localName: device.localName,
-      rssi: device.rssi,
-      serviceUUIDs: device.serviceUUIDs,
-      serviceData: device.serviceData,
-      manufacturerData: device.manufacturerData,
-    });
     if (!device.rssi || !device.id) return;
 
     const bluetoothDevice: BluetoothDevice = {

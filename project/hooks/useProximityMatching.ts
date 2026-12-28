@@ -1,10 +1,13 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Platform } from 'react-native';
 import { supabase } from '@/lib/supabase';
 import { proximityService, ProximityScore } from '@/services/ProximityService';
 import { privacyService } from '@/services/PrivacyService';
+import {
+  datingPreferencesService,
+  EnhancedProximityScore,
+} from '@/services/DatingPreferencesService';
 import { User } from '@/types/User';
-import { mockUsers } from '@/data/mockUsers';
 import { useAuth } from '@/hooks/useAuth';
 
 export interface ProximityMatch extends User {
@@ -12,6 +15,80 @@ export interface ProximityMatch extends User {
   matchReason: string;
   encounterMethod: 'gps' | 'bluetooth' | 'both';
   isDemo: boolean;
+}
+
+interface ProfilePhotoRow {
+  id?: number;
+  photo_url?: string;
+  is_primary?: boolean;
+  photo_order?: number;
+}
+
+function parseSafeDate(
+  value: Date | string | null | undefined,
+  fallback: Date
+): Date {
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? fallback : value;
+  }
+  if (typeof value === 'string' && value.length > 0) {
+    const parsed = new Date(value);
+    if (!Number.isNaN(parsed.getTime())) {
+      return parsed;
+    }
+  }
+  return fallback;
+}
+
+function extractPhotoUrls(row: Record<string, any>): string[] {
+  const rawPhotos: ProfilePhotoRow[] = Array.isArray(row.profile_photos)
+    ? row.profile_photos
+    : [];
+
+  const sortedUrls = [...rawPhotos]
+    .sort(
+      (a, b) =>
+        Number(Boolean(b.is_primary)) - Number(Boolean(a.is_primary)) ||
+        (a.photo_order ?? 0) - (b.photo_order ?? 0) ||
+        (a.id ?? 0) - (b.id ?? 0)
+    )
+    .map((photo) => photo.photo_url)
+    .filter((url): url is string => Boolean(url));
+
+  if (sortedUrls.length > 0) {
+    return sortedUrls;
+  }
+
+  return Array.isArray(row.photos)
+    ? row.photos
+        .map((photo: string | ProfilePhotoRow) =>
+          typeof photo === 'string' ? photo : photo?.photo_url
+        )
+        .filter((url: string | undefined): url is string => Boolean(url))
+    : [];
+}
+
+function buildMatchReason(
+  score: ProximityScore,
+  enhanced?: EnhancedProximityScore
+): string {
+  if (enhanced) {
+    if (enhanced.preferenceScore > 80) {
+      return `High compatibility match (${enhanced.preferenceScore}% preference match)`;
+    }
+    if (enhanced.interestScore >= 15) {
+      const sharedCount = Math.max(1, Math.round(enhanced.interestScore / 15));
+      return `You share ${sharedCount} ${sharedCount === 1 ? 'interest' : 'interests'} in common`;
+    }
+  }
+
+  if (score.sharedLocationCount > 1) {
+    return 'You may share routines at public places';
+  }
+  if (score.recencyScore > 60) {
+    return 'You may have crossed paths recently';
+  }
+  return 'You have some public-place activity in common';
 }
 
 export function useProximityMatching() {
@@ -25,6 +102,8 @@ export function useProximityMatching() {
     isAdvertising: false,
     activeDevices: 0,
   });
+
+  const requestIdRef = useRef(0);
 
   const initializeProximityTracking = useCallback(async () => {
     if (!user?.id) {
@@ -52,55 +131,103 @@ export function useProximityMatching() {
   }, [user?.id]);
 
   const updateProximityMatches = useCallback(async () => {
+    const requestId = ++requestIdRef.current;
+
     try {
-      if (!isDemoMode) {
-        if (!user?.id) {
+      if (!user?.id) {
+        if (requestId === requestIdRef.current) {
           setProximityMatches([]);
-          return;
         }
-        await proximityService.syncEncountersFromSupabase(user.id);
+        return;
+      }
+
+      await proximityService.syncEncountersFromSupabase(user.id);
+
+      if (requestId !== requestIdRef.current) {
+        return;
       }
 
       const scores = proximityService.calculateProximityScores();
       const qualifiedScores = scores.filter((score) => score.score > 30);
 
-      const profileMap = new Map<string, User>();
-
-      if (isDemoMode) {
-        for (const u of mockUsers) {
-          profileMap.set(u.id, u);
-        }
-      } else if (supabase && qualifiedScores.length > 0) {
-        const otherIds = Array.from(new Set(qualifiedScores.map((s) => s.userId)));
-        const { data: profiles, error } = await supabase
-          .from('profiles')
-          .select('*')
-          .in('id', otherIds);
-
-        if (error) {
-          console.error('Failed to load match profiles from Supabase:', error.message);
-        } else {
-          for (const row of profiles ?? []) {
-            const mappedUser = {
-              ...row,
-              id: row.id,
-              name: row.name || row.full_name || row.display_name || 'Khem User',
-              age: typeof row.age === 'number' ? row.age : 0,
-              bio: row.bio || '',
-              photos: Array.isArray(row.photos) ? row.photos : [],
-              interests: Array.isArray(row.interests) ? row.interests : [],
-              location: row.location || '',
-            } as unknown as User;
-
-            profileMap.set(row.id, mappedUser);
+      if (qualifiedScores.length === 0) {
+        if (requestId === requestIdRef.current) {
+          setProximityMatches([]);
+          if (Platform.OS !== 'web') {
+            setBluetoothStatus(proximityService.getBluetoothStatus());
           }
+        }
+        return;
+      }
+
+      const profileMap = new Map<string, User>();
+      const enhancedMap = new Map<string, EnhancedProximityScore>();
+      const otherIds = Array.from(new Set(qualifiedScores.map((s) => s.userId)));
+
+      const [profilesResult, enhancedResult] = await Promise.all([
+        supabase
+          ? supabase
+              .from('profiles')
+              .select('*, profile_photos(*)')
+              .in('id', otherIds)
+          : Promise.resolve({ data: null, error: null }),
+        datingPreferencesService.getEnhancedProximityScores(user.id),
+      ]);
+
+      if (requestId !== requestIdRef.current) {
+        return;
+      }
+
+      if (profilesResult.error) {
+        console.error(
+          'Failed to load match profiles from Supabase:',
+          profilesResult.error.message
+        );
+      } else {
+        for (const row of profilesResult.data ?? []) {
+          const profileRow = row as Record<string, any>;
+          const mappedUser = {
+            ...profileRow,
+            id: profileRow.id,
+            name:
+              profileRow.name ||
+              profileRow.full_name ||
+              profileRow.display_name ||
+              'Khem User',
+            age: typeof profileRow.age === 'number' ? profileRow.age : 0,
+            bio: profileRow.bio || '',
+            photos: extractPhotoUrls(profileRow),
+            interests: Array.isArray(profileRow.interests)
+              ? profileRow.interests
+              : [],
+            location: profileRow.location_name || profileRow.location || '',
+          } as unknown as User;
+
+          profileMap.set(profileRow.id, mappedUser);
         }
       }
 
+      if (enhancedResult.error) {
+        console.error(
+          'Failed to load enhanced proximity scores:',
+          enhancedResult.error.message
+        );
+      } else {
+        for (const enhanced of enhancedResult.scores) {
+          enhancedMap.set(enhanced.userId, enhanced);
+        }
+      }
+
+      const now = new Date();
       const matches: ProximityMatch[] = qualifiedScores
         .map((score) => {
           const matchedUser = profileMap.get(score.userId);
           if (!matchedUser) return null;
+
+          const enhanced = enhancedMap.get(score.userId);
+          if (enhanced && !enhanced.isCompatible) {
+            return null;
+          }
 
           let encounterMethod: 'gps' | 'bluetooth' | 'both' = 'gps';
           if (
@@ -114,22 +241,40 @@ export function useProximityMatching() {
             encounterMethod = 'bluetooth';
           }
 
-          const matchReason =
-            score.sharedLocationCount > 1
-              ? 'You may share routines at public places'
-              : score.recencyScore > 60
-                ? 'You may have crossed paths recently'
-                : 'You have some public-place activity in common';
+          const baseLastEncounter = parseSafeDate(score.lastEncounter, now);
+          const enrichedScore: ProximityScore = enhanced
+            ? {
+                ...score,
+                score: enhanced.totalScore,
+                proximityScore: enhanced.proximityScore,
+                totalEncounters:
+                  enhanced.totalEncounters > 0
+                    ? enhanced.totalEncounters
+                    : score.totalEncounters,
+                averageDistance:
+                  enhanced.averageDistance >= 0
+                    ? enhanced.averageDistance
+                    : score.averageDistance,
+                lastEncounter: parseSafeDate(
+                  enhanced.lastEncounter,
+                  baseLastEncounter
+                ),
+              }
+            : {
+                ...score,
+                lastEncounter: baseLastEncounter,
+              };
 
           return {
             ...matchedUser,
-            proximityScore: score,
-            matchReason,
+            proximityScore: enrichedScore,
+            matchReason: buildMatchReason(enrichedScore, enhanced),
             encounterMethod,
             isDemo: isDemoMode,
           };
         })
-        .filter(Boolean) as ProximityMatch[];
+        .filter((item): item is ProximityMatch => item !== null)
+        .sort((a, b) => b.proximityScore.score - a.proximityScore.score);
 
       setProximityMatches(matches);
 
@@ -162,9 +307,6 @@ export function useProximityMatching() {
         proximityService.setUserPrivacySettings(settings);
       }
 
-      if (isDemoMode) {
-        proximityService.generateTestEncounters();
-      }
       await updateProximityMatches();
     };
 
@@ -179,9 +321,10 @@ export function useProximityMatching() {
 
     return () => {
       isMounted = false;
+      requestIdRef.current += 1;
       clearInterval(interval);
     };
-  }, [isDemoMode, user?.id, updateProximityMatches]);
+  }, [user?.id, updateProximityMatches]);
 
   // Initial update after 10 seconds to allow some data collection
   useEffect(() => {

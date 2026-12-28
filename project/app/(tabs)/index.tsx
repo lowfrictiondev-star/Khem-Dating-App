@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useCallback } from 'react';
 import {
   View,
   Text,
@@ -9,99 +9,404 @@ import {
   Platform,
   ScrollView,
   TouchableOpacity,
+  Modal,
+  Alert,
+  ActivityIndicator,
+  RefreshControl,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useFocusEffect } from 'expo-router';
 import { SwipeCard } from '@/components/SwipeCard';
 import { ProximityMatchCard } from '@/components/ProximityMatchCard';
-import { mockUsers } from '@/data/mockUsers';
 import { User } from '@/types/User';
-import { useProximityMatching } from '@/hooks/useProximityMatching';
-import { Zap, Users, Settings, MapPin, Bluetooth, Wifi, Radar } from 'lucide-react-native';
+import { UserProfile } from '@/types/DatingPreferences';
+import { useAuth } from '@/hooks/useAuth';
+import { useProximityMatching, ProximityMatch } from '@/hooks/useProximityMatching';
+import { datingPreferencesService } from '@/services/DatingPreferencesService';
+import { matchingService } from '@/services/MatchingService';
+import {
+  Zap,
+  Users,
+  Settings,
+  MapPin,
+  Bluetooth,
+  Wifi,
+  Radar,
+  Heart,
+  Star,
+  X,
+} from 'lucide-react-native';
 import { colors } from '@/theme/colors';
 
 const { width: screenWidth } = Dimensions.get('window');
 
-export default function DiscoverScreen() {
-  const users: User[] = __DEV__ && Platform.OS !== 'web' ? mockUsers : [];
-  const [currentIndex, setCurrentIndex] = useState(0);
-  const [showProximityMatches, setShowProximityMatches] = useState(true);
-  const position = useRef(new Animated.ValueXY()).current;
-  const rotation = useRef(new Animated.Value(0)).current;
+type InteractionAction = 'like' | 'super_like' | 'pass';
 
+interface ProfilePhotoItem {
+  id?: number;
+  photo_url?: string;
+  is_primary?: boolean;
+  photo_order?: number;
+}
+
+function mapProfileToCardUser(profile: UserProfile): User {
+  const rawPhotos = Array.isArray(profile.photos) ? profile.photos : [];
+  const photos = [...rawPhotos]
+    .sort((a, b) => {
+      if (typeof a === 'string' || typeof b === 'string') return 0;
+      const photoA = a as ProfilePhotoItem;
+      const photoB = b as ProfilePhotoItem;
+      return (
+        Number(Boolean(photoB.is_primary)) - Number(Boolean(photoA.is_primary)) ||
+        (photoA.photo_order ?? 0) - (photoB.photo_order ?? 0) ||
+        (photoA.id ?? 0) - (photoB.id ?? 0)
+      );
+    })
+    .map(photo => (typeof photo === 'string' ? photo : (photo as ProfilePhotoItem)?.photo_url))
+    .filter((url): url is string => Boolean(url));
+
+  return {
+    id: profile.id,
+    name: profile.name || 'Khem User',
+    age: typeof profile.age === 'number' ? profile.age : 0,
+    bio: profile.bio || '',
+    photos,
+    interests: Array.isArray(profile.interests) ? profile.interests : [],
+    location: profile.location || '',
+    occupation: profile.occupation || '',
+    verified: Boolean(profile.verified),
+  } as unknown as User;
+}
+
+export default function DiscoverScreen() {
+  const { user: authUser } = useAuth();
   const {
     proximityMatches,
+    updateProximityMatches,
     isTracking,
     permissionsGranted,
     bluetoothStatus,
     isDemoMode,
   } = useProximityMatching();
 
+  const [users, setUsers] = useState<User[]>([]);
+  const [loadingUsers, setLoadingUsers] = useState(true);
+  const [usersError, setUsersError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [currentIndex, setCurrentIndex] = useState(0);
+  const [showProximityMatches, setShowProximityMatches] = useState(true);
+  const [selectedProximityMatch, setSelectedProximityMatch] = useState<ProximityMatch | null>(null);
+  const [interactionsByProfile, setInteractionsByProfile] = useState<Record<string, string>>({});
+  const [matchedProfileIds, setMatchedProfileIds] = useState<Record<string, boolean>>({});
+  const [submittingAction, setSubmittingAction] = useState<InteractionAction | null>(null);
+
+  const position = useRef(new Animated.ValueXY()).current;
+  const rotation = useRef(new Animated.Value(0)).current;
+  const submittingRef = useRef(false);
+
+  const resetCardPosition = useCallback(() => {
+    position.setValue({ x: 0, y: 0 });
+    rotation.setValue(0);
+  }, [position, rotation]);
+
+  const snapCardBack = useCallback(() => {
+    Animated.parallel([
+      Animated.spring(position, {
+        toValue: { x: 0, y: 0 },
+        useNativeDriver: false,
+      }),
+      Animated.spring(rotation, {
+        toValue: 0,
+        useNativeDriver: false,
+      }),
+    ]).start();
+  }, [position, rotation]);
+
+  const runSwipeAnimation = useCallback(
+    (toX: number, toY: number) =>
+      new Promise<void>(resolve => {
+        Animated.timing(position, {
+          toValue: { x: toX, y: toY },
+          duration: 300,
+          useNativeDriver: false,
+        }).start(() => resolve());
+      }),
+    [position]
+  );
+
+  const loadDiscoverData = useCallback(async () => {
+    if (!authUser?.id) {
+      setUsers([]);
+      setInteractionsByProfile({});
+      setMatchedProfileIds({});
+      setUsersError(null);
+      setCurrentIndex(0);
+      setLoadingUsers(false);
+      return;
+    }
+
+    try {
+      setUsersError(null);
+      const [compatibleResult, matchesResult, interactionsResult] = await Promise.all([
+        datingPreferencesService.getCompatibleProfiles(authUser.id),
+        matchingService.getMatches(authUser.id),
+        matchingService.getInteractionHistory(authUser.id),
+        updateProximityMatches(),
+      ]);
+
+      if (compatibleResult.error) {
+        console.error('Failed to load compatible profiles:', compatibleResult.error.message);
+        setUsersError('Could not load profiles right now.');
+        setUsers([]);
+      } else {
+        setUsers(compatibleResult.profiles.map(mapProfileToCardUser));
+      }
+
+      if (matchesResult.error) {
+        console.error('Failed to load matches:', matchesResult.error.message);
+      } else {
+        const nextMatched: Record<string, boolean> = {};
+        for (const row of matchesResult.matches) {
+          if (row.otherProfile?.id) {
+            nextMatched[row.otherProfile.id] = true;
+          }
+        }
+        setMatchedProfileIds(nextMatched);
+      }
+
+      if (interactionsResult.error) {
+        console.error('Failed to load interaction history:', interactionsResult.error.message);
+      } else {
+        const nextInteractions: Record<string, string> = {};
+        // Results are ordered newest-first, so keep the latest entry per profile
+        for (const interaction of interactionsResult.interactions) {
+          if (
+            interaction.to_profile_id &&
+            interaction.interaction_type &&
+            !(interaction.to_profile_id in nextInteractions)
+          ) {
+            nextInteractions[interaction.to_profile_id] = interaction.interaction_type;
+          }
+        }
+        setInteractionsByProfile(nextInteractions);
+      }
+
+      setCurrentIndex(0);
+      resetCardPosition();
+    } catch (err) {
+      console.error('Failed to load discover data:', err);
+      setUsersError('Could not load profiles right now.');
+    } finally {
+      setLoadingUsers(false);
+    }
+  }, [authUser?.id, updateProximityMatches, resetCardPosition]);
+
+  useFocusEffect(
+    useCallback(() => {
+      loadDiscoverData();
+    }, [loadDiscoverData])
+  );
+
+  const handleRefresh = useCallback(async () => {
+    setRefreshing(true);
+    await loadDiscoverData();
+    setRefreshing(false);
+  }, [loadDiscoverData]);
+
+  const sendInteraction = useCallback(
+    async (targetProfileId: string, action: InteractionAction) => {
+      if (!authUser?.id) {
+        return { match: null, error: new Error('Please sign in first.') };
+      }
+
+      if (action === 'like') {
+        return matchingService.likeProfile(authUser.id, targetProfileId);
+      }
+      if (action === 'super_like') {
+        return matchingService.superLikeProfile(authUser.id, targetProfileId);
+      }
+      const { error } = await matchingService.passProfile(authUser.id, targetProfileId);
+      return { match: null, error };
+    },
+    [authUser?.id]
+  );
+
+  const handleCardAction = useCallback(
+    async (action: InteractionAction) => {
+      const targetUser = users[currentIndex];
+      if (!targetUser || !authUser?.id || submittingRef.current) return;
+
+      submittingRef.current = true;
+      setSubmittingAction(action);
+
+      const toX =
+        action === 'like'
+          ? screenWidth + 100
+          : action === 'pass'
+            ? -screenWidth - 100
+            : 0;
+      const toY = action === 'super_like' ? -screenWidth : 0;
+
+      try {
+        const [, result] = await Promise.all([
+          runSwipeAnimation(toX, toY),
+          sendInteraction(targetUser.id, action),
+        ]);
+
+        if (result.error) {
+          const pgCode = (result.error as { code?: string }).code;
+          if (pgCode !== '23505') {
+            console.error(`Failed to ${action} profile:`, result.error.message);
+            resetCardPosition();
+            Alert.alert('Action failed', result.error.message || 'Please try again.');
+            return;
+          }
+        }
+
+        setInteractionsByProfile(prev => ({
+          ...prev,
+          [targetUser.id]: action,
+        }));
+
+        if (result.match) {
+          setMatchedProfileIds(prev => ({
+            ...prev,
+            [targetUser.id]: true,
+          }));
+          Alert.alert("It's a Match!", `You and ${targetUser.name} liked each other.`);
+        }
+
+        setCurrentIndex(prev => prev + 1);
+        resetCardPosition();
+      } catch (err) {
+        console.error(`Failed to ${action} profile:`, err);
+        resetCardPosition();
+        Alert.alert('Action failed', 'Please try again.');
+      } finally {
+        submittingRef.current = false;
+        setSubmittingAction(null);
+      }
+    },
+    [users, currentIndex, authUser?.id, runSwipeAnimation, sendInteraction, resetCardPosition]
+  );
+
+  const handleLike = useCallback(() => {
+    void handleCardAction('like');
+  }, [handleCardAction]);
+
+  const handlePass = useCallback(() => {
+    void handleCardAction('pass');
+  }, [handleCardAction]);
+
+  const handleSuperLike = useCallback(() => {
+    void handleCardAction('super_like');
+  }, [handleCardAction]);
+
+  // Keep latest swipe callbacks accessible inside the memoized PanResponder
+  const swipeHandlersRef = useRef({ handleLike, handlePass });
+  swipeHandlersRef.current = { handleLike, handlePass };
+
   const panResponder = useRef(
     PanResponder.create({
-      onStartShouldSetPanResponder: () => true,
-      onMoveShouldSetPanResponder: () => true,
+      // Let child button taps inside SwipeCard fire without being swallowed
+      onStartShouldSetPanResponder: () => false,
+      onMoveShouldSetPanResponder: (_, gesture) =>
+        !submittingRef.current &&
+        (Math.abs(gesture.dx) > 8 || Math.abs(gesture.dy) > 8),
       onPanResponderMove: (_, gesture) => {
+        if (submittingRef.current) return;
         position.setValue({ x: gesture.dx, y: gesture.dy });
         rotation.setValue(gesture.dx / 10);
       },
       onPanResponderRelease: (_, gesture) => {
+        if (submittingRef.current) return;
         if (gesture.dx > 120) {
-          handleLike();
+          swipeHandlersRef.current.handleLike();
         } else if (gesture.dx < -120) {
-          handlePass();
+          swipeHandlersRef.current.handlePass();
         } else {
-          Animated.parallel([
-            Animated.spring(position, {
-              toValue: { x: 0, y: 0 },
-              useNativeDriver: false,
-            }),
-            Animated.spring(rotation, {
-              toValue: 0,
-              useNativeDriver: false,
-            }),
-          ]).start();
+          snapCardBack();
         }
       },
     })
   ).current;
 
-  const handleLike = () => {
-    animateSwipe(screenWidth + 100, () => {
-      nextCard();
-    });
+  const handleProximityMatchPress = (match: ProximityMatch) => {
+    setSelectedProximityMatch(match);
   };
 
-  const handlePass = () => {
-    animateSwipe(-screenWidth - 100, () => {
-      nextCard();
-    });
-  };
+  const handleProximityInteraction = async (
+    pm: ProximityMatch,
+    action: InteractionAction
+  ) => {
+    if (!authUser?.id || submittingRef.current) return;
 
-  const handleSuperLike = () => {
-    Animated.timing(position, {
-      toValue: { x: 0, y: -screenWidth },
-      duration: 300,
-      useNativeDriver: false,
-    }).start(() => {
-      nextCard();
-    });
-  };
-
-  const animateSwipe = (toValueX: number, callback: () => void) => {
-    Animated.timing(position, {
-      toValue: { x: toValueX, y: 0 },
-      duration: 300,
-      useNativeDriver: false,
-    }).start(callback);
-  };
-
-  const nextCard = () => {
-    if (currentIndex < users.length - 1) {
-      setCurrentIndex(currentIndex + 1);
+    if (isDemoMode) {
+      Alert.alert(
+        'Sample scenario',
+        'Sample Smart Matches are only for previewing the UI and are not saved.'
+      );
+      return;
     }
-    position.setValue({ x: 0, y: 0 });
-    rotation.setValue(0);
+
+    submittingRef.current = true;
+    setSubmittingAction(action);
+
+    try {
+      const result = await sendInteraction(pm.id, action);
+
+      if (result.error) {
+        const pgCode = (result.error as { code?: string }).code;
+        if (pgCode === '23505') {
+          await loadDiscoverData();
+          Alert.alert('Already responded', `You already interacted with ${pm.name}.`);
+          return;
+        }
+        console.error(`Failed to ${action} profile:`, result.error.message);
+        Alert.alert('Action failed', result.error.message || 'Please try again.');
+        return;
+      }
+
+      setInteractionsByProfile(prev => ({
+        ...prev,
+        [pm.id]: action,
+      }));
+
+      // Keep the swipe deck in sync if this person is also queued there
+      const deckIdx = users.findIndex(u => u.id === pm.id);
+      if (deckIdx !== -1) {
+        setUsers(prev => prev.filter(u => u.id !== pm.id));
+        if (deckIdx < currentIndex) {
+          setCurrentIndex(prev => Math.max(0, prev - 1));
+        }
+      }
+
+      if (action === 'pass') {
+        setSelectedProximityMatch(null);
+        return;
+      }
+
+      if (result.match) {
+        setMatchedProfileIds(prev => ({
+          ...prev,
+          [pm.id]: true,
+        }));
+        setSelectedProximityMatch(null);
+        Alert.alert("It's a Match!", `You and ${pm.name} liked each other.`);
+      } else {
+        Alert.alert(
+          action === 'super_like' ? 'Super Like sent!' : 'Like sent!',
+          `If ${pm.name} likes you back, you'll match right away.`
+        );
+      }
+    } catch (err) {
+      console.error(`Failed to ${action} profile:`, err);
+      Alert.alert('Action failed', 'Please try again.');
+    } finally {
+      submittingRef.current = false;
+      setSubmittingAction(null);
+    }
   };
 
   const getCardStyle = (index: number) => {
@@ -136,10 +441,6 @@ export default function DiscoverScreen() {
     };
   };
 
-  const handleProximityMatchPress = (match: any) => {
-    console.log('Proximity match pressed:', match.name);
-  };
-
   const getTrackingStatusIcon = () => {
     if (!permissionsGranted) return <Settings size={16} color="white" />;
     if (Platform.OS === 'web') return <Wifi size={16} color="white" />;
@@ -164,205 +465,375 @@ export default function DiscoverScreen() {
 
   const getDetectionMethods = () => {
     const methods = [];
-    
+
     if (Platform.OS !== 'web') {
       if (bluetoothStatus.isScanning || bluetoothStatus.isAdvertising) {
         methods.push({
           icon: <Bluetooth size={14} color="white" />,
           label: 'BLE',
           active: true,
-          color: '#4CAF50'
+          color: '#4CAF50',
         });
       }
     }
-    
+
     if (isTracking) {
       methods.push({
         icon: <MapPin size={14} color="white" />,
         label: 'GPS',
         active: true,
-        color: '#2196F3'
+        color: '#2196F3',
       });
     }
-    
+
     if (methods.length > 1) {
       methods.push({
         icon: <Radar size={14} color="white" />,
         label: 'HYBRID',
         active: true,
-        color: '#FF9800'
+        color: '#FF9800',
       });
     }
-    
+
     return methods;
   };
 
-  if (showProximityMatches && proximityMatches.length > 0) {
-    return (
-      <LinearGradient
-        colors={colors.gradient.hero}
-        style={styles.container}>
-        <SafeAreaView style={styles.container}>
-          <View style={styles.header}>
-            <View style={styles.headerLeft}>
-              <Zap size={24} color="white" />
-              <Text style={styles.title}>{isDemoMode ? 'Sample Smart Matches' : 'Khem Smart Matches'}</Text>
-            </View>
-            <TouchableOpacity 
-              style={styles.toggleButton}
-              onPress={() => setShowProximityMatches(false)}>
-              <Users size={20} color="white" />
-            </TouchableOpacity>
-          </View>
+  const isSelectedAlreadyMatched = selectedProximityMatch
+    ? Boolean(matchedProfileIds[selectedProximityMatch.id])
+    : false;
 
-          <View style={styles.statusBar}>
-            <View style={styles.statusItem}>
-              {getTrackingStatusIcon()}
-              <Text style={styles.statusText}>
-                {getTrackingStatusText()}
-              </Text>
-            </View>
-            <Text style={styles.matchCount}>
-              {proximityMatches.length} proximity matches
-            </Text>
-          </View>
+  const selectedInteraction = selectedProximityMatch
+    ? interactionsByProfile[selectedProximityMatch.id]
+    : undefined;
 
-          {/* Detection Methods Indicator */}
-          <View style={styles.detectionMethodsContainer}>
-            <Text style={styles.detectionMethodsLabel}>Detection Methods:</Text>
-            <View style={styles.detectionMethods}>
-              {getDetectionMethods().map((method, index) => (
-                <View 
-                  key={index} 
-                  style={[styles.detectionMethod, { backgroundColor: method.color }]}
-                >
-                  {method.icon}
-                  <Text style={styles.detectionMethodText}>{method.label}</Text>
-                </View>
-              ))}
-            </View>
-          </View>
-
-          <ScrollView 
-            style={styles.proximityMatchesList}
-            showsVerticalScrollIndicator={false}
-            contentContainerStyle={styles.proximityMatchesContent}>
-            {proximityMatches.map((match) => (
-              <ProximityMatchCard
-                key={match.id}
-                match={match}
-                onPress={() => handleProximityMatchPress(match)}
-              />
-            ))}
-          </ScrollView>
-        </SafeAreaView>
-      </LinearGradient>
-    );
-  }
-
-  if (currentIndex >= users.length) {
-    return (
-      <LinearGradient
-        colors={colors.gradient.hero}
-        style={styles.container}>
-        <SafeAreaView style={styles.container}>
-          <View style={styles.noMoreCards}>
-            <Text style={styles.noMoreCardsText}>No more profiles!</Text>
-            <Text style={styles.noMoreCardsSubtext}>Check back later for new matches</Text>
-            {proximityMatches.length > 0 && (
-              <TouchableOpacity 
-                style={styles.proximityButton}
-                onPress={() => setShowProximityMatches(true)}>
-                <Zap size={20} color="white" />
-                <Text style={styles.proximityButtonText}>
-                  View {proximityMatches.length} Khem Smart Matches
-                </Text>
-              </TouchableOpacity>
-            )}
-          </View>
-        </SafeAreaView>
-      </LinearGradient>
-    );
-  }
+  const showSmartMatchesView = showProximityMatches && proximityMatches.length > 0;
+  const detectionMethods = getDetectionMethods();
 
   return (
-    <LinearGradient
-      colors={colors.gradient.hero}
-      style={styles.container}>
+    <LinearGradient colors={colors.gradient.hero} style={styles.container}>
       <SafeAreaView style={styles.container}>
-        <View style={styles.header}>
-          <View style={styles.headerLeft}>
-            <Text style={styles.title}>Discover</Text>
-          </View>
-          <View style={styles.headerRight}>
-            {proximityMatches.length > 0 && (
-              <TouchableOpacity 
-                style={styles.smartMatchButton}
-                onPress={() => setShowProximityMatches(true)}>
-                <Zap size={20} color="white" />
-                <Text style={styles.smartMatchCount}>{proximityMatches.length}</Text>
-              </TouchableOpacity>
-            )}
-          </View>
-        </View>
-
-        <View style={styles.statusBar}>
-          <View style={styles.statusItem}>
-            {getTrackingStatusIcon()}
-            <Text style={styles.statusText}>
-              {getTrackingStatusText()}
-            </Text>
-          </View>
-          {Platform.OS !== 'web' && bluetoothStatus.activeDevices > 0 && (
-            <Text style={styles.deviceCount}>
-              {bluetoothStatus.activeDevices} nearby devices
-            </Text>
-          )}
-        </View>
-
-        {/* Detection Methods Indicator for Regular Discovery */}
-        <View style={styles.detectionMethodsContainer}>
-          <View style={styles.detectionMethods}>
-            {getDetectionMethods().map((method, index) => (
-              <View 
-                key={index} 
-                style={[styles.detectionMethod, { backgroundColor: method.color }]}
-              >
-                {method.icon}
-                <Text style={styles.detectionMethodText}>{method.label}</Text>
+        {showSmartMatchesView ? (
+          <>
+            <View style={styles.header}>
+              <View style={styles.headerLeft}>
+                <Zap size={24} color="white" />
+                <Text style={styles.title}>
+                  {isDemoMode ? 'Sample Smart Matches' : 'Khem Smart Matches'}
+                </Text>
               </View>
-            ))}
-          </View>
-        </View>
+              <TouchableOpacity
+                style={styles.toggleButton}
+                onPress={() => setShowProximityMatches(false)}>
+                <Users size={20} color="white" />
+              </TouchableOpacity>
+            </View>
 
-        {!permissionsGranted && (
-          <View style={styles.permissionBanner}>
-            <Text style={styles.permissionText}>
-              {isDemoMode
-                ? 'These sample matches demonstrate the experience; live proximity matching is not enabled yet.'
-                : 'Live proximity matching is not enabled on this build.'}
-            </Text>
-          </View>
+            <View style={styles.statusBar}>
+              <View style={styles.statusItem}>
+                {getTrackingStatusIcon()}
+                <Text style={styles.statusText}>{getTrackingStatusText()}</Text>
+              </View>
+              <Text style={styles.matchCount}>
+                {proximityMatches.length} proximity{' '}
+                {proximityMatches.length === 1 ? 'match' : 'matches'}
+              </Text>
+            </View>
+
+            {detectionMethods.length > 0 && (
+              <View style={styles.detectionMethodsContainer}>
+                <Text style={styles.detectionMethodsLabel}>Detection Methods:</Text>
+                <View style={styles.detectionMethods}>
+                  {detectionMethods.map((method, index) => (
+                    <View
+                      key={index}
+                      style={[styles.detectionMethod, { backgroundColor: method.color }]}>
+                      {method.icon}
+                      <Text style={styles.detectionMethodText}>{method.label}</Text>
+                    </View>
+                  ))}
+                </View>
+              </View>
+            )}
+
+            <ScrollView
+              style={styles.proximityMatchesList}
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={styles.proximityMatchesContent}
+              refreshControl={
+                <RefreshControl
+                  refreshing={refreshing}
+                  onRefresh={handleRefresh}
+                  tintColor="white"
+                />
+              }>
+              {proximityMatches.map(match => (
+                <ProximityMatchCard
+                  key={match.id}
+                  match={match}
+                  onPress={() => handleProximityMatchPress(match)}
+                />
+              ))}
+            </ScrollView>
+          </>
+        ) : (
+          <>
+            <View style={styles.header}>
+              <View style={styles.headerLeft}>
+                <Text style={styles.title}>Discover</Text>
+              </View>
+              <View style={styles.headerRight}>
+                {proximityMatches.length > 0 && (
+                  <TouchableOpacity
+                    style={styles.smartMatchButton}
+                    onPress={() => setShowProximityMatches(true)}>
+                    <Zap size={20} color="white" />
+                    <Text style={styles.smartMatchCount}>{proximityMatches.length}</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            </View>
+
+            <View style={styles.statusBar}>
+              <View style={styles.statusItem}>
+                {getTrackingStatusIcon()}
+                <Text style={styles.statusText}>{getTrackingStatusText()}</Text>
+              </View>
+              {Platform.OS !== 'web' && bluetoothStatus.activeDevices > 0 && (
+                <Text style={styles.deviceCount}>
+                  {bluetoothStatus.activeDevices} nearby devices
+                </Text>
+              )}
+            </View>
+
+            {detectionMethods.length > 0 && (
+              <View style={styles.detectionMethodsContainer}>
+                <View style={styles.detectionMethods}>
+                  {detectionMethods.map((method, index) => (
+                    <View
+                      key={index}
+                      style={[styles.detectionMethod, { backgroundColor: method.color }]}>
+                      {method.icon}
+                      <Text style={styles.detectionMethodText}>{method.label}</Text>
+                    </View>
+                  ))}
+                </View>
+              </View>
+            )}
+
+            {!permissionsGranted && (
+              <View style={styles.permissionBanner}>
+                <Text style={styles.permissionText}>
+                  {isDemoMode
+                    ? 'These sample matches demonstrate the experience; live proximity matching is not enabled yet.'
+                    : 'Live proximity matching is not enabled on this build.'}
+                </Text>
+              </View>
+            )}
+
+            {loadingUsers && users.length === 0 ? (
+              <View style={styles.noMoreCards}>
+                <ActivityIndicator size="large" color="white" />
+              </View>
+            ) : usersError && users.length === 0 ? (
+              <View style={styles.noMoreCards}>
+                <Text style={styles.noMoreCardsText}>Could not load profiles</Text>
+                <Text style={styles.noMoreCardsSubtext}>{usersError}</Text>
+                <TouchableOpacity
+                  style={styles.proximityButton}
+                  onPress={handleRefresh}>
+                  <Text style={styles.proximityButtonText}>Try Again</Text>
+                </TouchableOpacity>
+              </View>
+            ) : currentIndex >= users.length ? (
+              <View style={styles.noMoreCards}>
+                <Text style={styles.noMoreCardsText}>No more profiles!</Text>
+                <Text style={styles.noMoreCardsSubtext}>
+                  Check back later for new matches
+                </Text>
+                {proximityMatches.length > 0 && (
+                  <TouchableOpacity
+                    style={styles.proximityButton}
+                    onPress={() => setShowProximityMatches(true)}>
+                    <Zap size={20} color="white" />
+                    <Text style={styles.proximityButtonText}>
+                      View {proximityMatches.length} Khem Smart Matches
+                    </Text>
+                  </TouchableOpacity>
+                )}
+                <TouchableOpacity
+                  style={styles.secondaryButton}
+                  onPress={handleRefresh}>
+                  <Text style={styles.secondaryButtonText}>Refresh</Text>
+                </TouchableOpacity>
+              </View>
+            ) : (
+              <View style={styles.cardContainer}>
+                {users.slice(currentIndex, currentIndex + 3).map((cardUser, index) => {
+                  const actualIndex = currentIndex + index;
+                  return (
+                    <Animated.View
+                      key={cardUser.id}
+                      style={[styles.card, getCardStyle(actualIndex)]}
+                      {...(actualIndex === currentIndex ? panResponder.panHandlers : {})}>
+                      <SwipeCard
+                        user={cardUser}
+                        onLike={handleLike}
+                        onPass={handlePass}
+                        onSuperLike={handleSuperLike}
+                      />
+                    </Animated.View>
+                  );
+                })}
+              </View>
+            )}
+          </>
         )}
 
-        <View style={styles.cardContainer}>
-          {users.slice(currentIndex, currentIndex + 3).map((user, index) => {
-            const actualIndex = currentIndex + index;
-            return (
-              <Animated.View
-                key={user.id}
-                style={[styles.card, getCardStyle(actualIndex)]}
-                {...(actualIndex === currentIndex ? panResponder.panHandlers : {})}>
-                <SwipeCard
-                  user={user}
-                  onLike={handleLike}
-                  onPass={handlePass}
-                  onSuperLike={handleSuperLike}
-                />
-              </Animated.View>
-            );
-          })}
-        </View>
+        <Modal
+          visible={selectedProximityMatch !== null}
+          transparent
+          animationType="slide"
+          onRequestClose={() => setSelectedProximityMatch(null)}>
+          <View style={styles.modalOverlay}>
+            <View style={styles.encounterDetails}>
+              <TouchableOpacity
+                style={styles.modalClose}
+                onPress={() => setSelectedProximityMatch(null)}>
+                <Text style={styles.modalCloseText}>Close</Text>
+              </TouchableOpacity>
+
+              {selectedProximityMatch && (
+                <>
+                  <Text style={styles.encounterTitle}>
+                    {selectedProximityMatch.name || 'Nearby Match'} — Encounter details
+                  </Text>
+
+                  {selectedProximityMatch.proximityScore?.lastVenue && (
+                    <>
+                      <Text style={styles.venueName}>
+                        {selectedProximityMatch.proximityScore.lastVenue.name}
+                      </Text>
+                      <Text style={styles.venueAddress}>
+                        {selectedProximityMatch.proximityScore.lastVenue.address},{' '}
+                        {selectedProximityMatch.proximityScore.lastVenue.city}
+                      </Text>
+                    </>
+                  )}
+
+                  {selectedProximityMatch.encounterMethod && (
+                    <Text style={styles.encounterMetric}>
+                      Detection method:{' '}
+                      {selectedProximityMatch.encounterMethod.toUpperCase()}
+                    </Text>
+                  )}
+
+                  <Text style={styles.encounterMetric}>
+                    Encounters logged:{' '}
+                    {selectedProximityMatch.proximityScore?.totalEncounters ?? 0}
+                  </Text>
+                  <Text style={styles.encounterMetric}>
+                    Estimated distance:{' '}
+                    {getDistanceRange(
+                      selectedProximityMatch.proximityScore?.averageDistance ?? -1
+                    )}
+                  </Text>
+                  <Text style={styles.encounterMetric}>
+                    Time nearby:{' '}
+                    {formatDuration(
+                      selectedProximityMatch.proximityScore?.lastEncounterDuration ?? 0
+                    )}
+                  </Text>
+                  {selectedProximityMatch.proximityScore?.lastEncounter && (
+                    <Text style={styles.encounterMetric}>
+                      Most recent:{' '}
+                      {formatFullTimestamp(selectedProximityMatch.proximityScore.lastEncounter)}
+                    </Text>
+                  )}
+
+                  <View style={styles.actionSection}>
+                    {isSelectedAlreadyMatched ? (
+                      <View style={styles.statusBanner}>
+                        <Heart size={16} color={colors.accent} fill={colors.accent} />
+                        <Text style={styles.statusBannerText}>
+                          You and {selectedProximityMatch.name} are matched!
+                        </Text>
+                      </View>
+                    ) : selectedInteraction === 'like' ||
+                      selectedInteraction === 'super_like' ? (
+                      <View style={styles.statusBanner}>
+                        <Heart size={16} color={colors.accent} />
+                        <Text style={styles.statusBannerText}>
+                          You{' '}
+                          {selectedInteraction === 'super_like' ? 'super-liked' : 'liked'}{' '}
+                          {selectedProximityMatch.name} — waiting for them to like you back.
+                        </Text>
+                      </View>
+                    ) : selectedInteraction === 'pass' ? (
+                      <View style={styles.statusBanner}>
+                        <Text style={styles.statusBannerText}>
+                          You passed on {selectedProximityMatch.name}.
+                        </Text>
+                      </View>
+                    ) : (
+                      <View style={styles.actionRow}>
+                        <TouchableOpacity
+                          style={[styles.actionButton, styles.passButton]}
+                          disabled={submittingAction !== null}
+                          onPress={() =>
+                            handleProximityInteraction(selectedProximityMatch, 'pass')
+                          }>
+                          {submittingAction === 'pass' ? (
+                            <ActivityIndicator size="small" color="#666" />
+                          ) : (
+                            <>
+                              <X size={18} color="#666" />
+                              <Text style={styles.passButtonText}>Pass</Text>
+                            </>
+                          )}
+                        </TouchableOpacity>
+
+                        <TouchableOpacity
+                          style={[styles.actionButton, styles.superLikeButton]}
+                          disabled={submittingAction !== null}
+                          onPress={() =>
+                            handleProximityInteraction(
+                              selectedProximityMatch,
+                              'super_like'
+                            )
+                          }>
+                          {submittingAction === 'super_like' ? (
+                            <ActivityIndicator size="small" color="#1976d2" />
+                          ) : (
+                            <>
+                              <Star size={18} color="#1976d2" />
+                              <Text style={styles.superLikeButtonText}>Super Like</Text>
+                            </>
+                          )}
+                        </TouchableOpacity>
+
+                        <TouchableOpacity
+                          style={[styles.actionButton, styles.likeButton]}
+                          disabled={submittingAction !== null}
+                          onPress={() =>
+                            handleProximityInteraction(selectedProximityMatch, 'like')
+                          }>
+                          {submittingAction === 'like' ? (
+                            <ActivityIndicator size="small" color="white" />
+                          ) : (
+                            <>
+                              <Heart size={18} color="white" fill="white" />
+                              <Text style={styles.likeButtonText}>Like</Text>
+                            </>
+                          )}
+                        </TouchableOpacity>
+                      </View>
+                    )}
+                  </View>
+                </>
+              )}
+            </View>
+          </View>
+        </Modal>
       </SafeAreaView>
     </LinearGradient>
   );
@@ -502,6 +973,7 @@ const styles = StyleSheet.create({
     fontFamily: 'Inter-Bold',
     color: 'white',
     marginBottom: 8,
+    textAlign: 'center',
   },
   noMoreCardsSubtext: {
     fontSize: 16,
@@ -524,4 +996,140 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontFamily: 'Inter-SemiBold',
   },
+  secondaryButton: {
+    marginTop: 12,
+    paddingHorizontal: 20,
+    paddingVertical: 10,
+  },
+  secondaryButtonText: {
+    color: 'rgba(255,255,255,0.9)',
+    fontSize: 14,
+    fontFamily: 'Inter-SemiBold',
+  },
+  modalOverlay: {
+    flex: 1,
+    justifyContent: 'flex-end',
+    backgroundColor: 'rgba(0,0,0,0.5)',
+  },
+  encounterDetails: {
+    backgroundColor: 'white',
+    padding: 24,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    minHeight: 260,
+  },
+  modalClose: {
+    alignSelf: 'flex-end',
+    padding: 8,
+  },
+  modalCloseText: {
+    fontSize: 14,
+    fontFamily: 'Inter-SemiBold',
+    color: colors.accent,
+  },
+  encounterTitle: {
+    fontSize: 20,
+    fontFamily: 'Inter-Bold',
+    color: '#333',
+    marginBottom: 12,
+  },
+  venueName: {
+    fontSize: 17,
+    fontFamily: 'Inter-SemiBold',
+    color: '#333',
+    marginBottom: 4,
+  },
+  venueAddress: {
+    fontSize: 14,
+    fontFamily: 'Inter-Regular',
+    color: '#666',
+    marginBottom: 12,
+  },
+  encounterMetric: {
+    fontSize: 15,
+    fontFamily: 'Inter-Medium',
+    color: '#333',
+    marginBottom: 8,
+  },
+  actionSection: {
+    marginTop: 16,
+    paddingTop: 16,
+    borderTopWidth: 1,
+    borderTopColor: '#eee',
+  },
+  actionRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  actionButton: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 12,
+    paddingHorizontal: 8,
+    borderRadius: 14,
+    minHeight: 46,
+  },
+  passButton: {
+    backgroundColor: '#f2f2f5',
+  },
+  passButtonText: {
+    fontSize: 14,
+    fontFamily: 'Inter-SemiBold',
+    color: '#555',
+  },
+  superLikeButton: {
+    backgroundColor: '#e8f2fd',
+  },
+  superLikeButtonText: {
+    fontSize: 14,
+    fontFamily: 'Inter-SemiBold',
+    color: '#1976d2',
+  },
+  likeButton: {
+    backgroundColor: colors.accent,
+  },
+  likeButtonText: {
+    fontSize: 14,
+    fontFamily: 'Inter-SemiBold',
+    color: 'white',
+  },
+  statusBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: '#f6f6f9',
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    borderRadius: 12,
+  },
+  statusBannerText: {
+    fontSize: 14,
+    fontFamily: 'Inter-Medium',
+    color: '#444',
+    textAlign: 'center',
+    flexShrink: 1,
+  },
 });
+
+function getDistanceRange(distance: number): string {
+  if (distance < 0) return 'unknown';
+  if (distance <= 10) return 'about 0–10 m';
+  if (distance <= 25) return 'about 10–25 m';
+  if (distance <= 50) return 'about 25–50 m';
+  if (distance <= 100) return 'about 50–100 m';
+  return 'over 100 m';
+}
+
+function formatDuration(durationSeconds: number): string {
+  if (durationSeconds < 60) return 'less than a minute';
+  return `about ${Math.round(durationSeconds / 60)} minutes`;
+}
+
+function formatFullTimestamp(date: Date | string): string {
+  const parsed = date instanceof Date ? date : new Date(date);
+  return Number.isNaN(parsed.getTime()) ? 'recently' : parsed.toLocaleString();
+}

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useCallback, useMemo, useRef } from 'react';
 import {
   View,
   Text,
@@ -6,13 +6,23 @@ import {
   ScrollView,
   TouchableOpacity,
   Switch,
+  RefreshControl,
+  Alert,
+  ActivityIndicator,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { LinearGradient } from 'expo-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Bell, Heart, MessageCircle, Zap, Settings, Check, X } from 'lucide-react-native';
+import { useFocusEffect } from 'expo-router';
+import { Bell, Heart, MessageCircle, Zap, Check, X, Star } from 'lucide-react-native';
 import { notificationService } from '@/services/NotificationService';
+import { matchingService } from '@/services/MatchingService';
+import { useAuth } from '@/hooks/useAuth';
+import { useProximityMatching } from '@/hooks/useProximityMatching';
 import { NotificationSettings } from '@/types/User';
 import { colors } from '@/theme/colors';
+
+type NotificationAction = 'like' | 'pass';
 
 interface NotificationItem {
   id: string;
@@ -21,11 +31,65 @@ interface NotificationItem {
   message: string;
   timestamp: Date;
   read: boolean;
-  data?: any;
+  isSuperLike?: boolean;
+  actionKind?: 'incoming_like' | 'proximity';
+  targetProfileId?: string;
+  targetName?: string;
+  interactionStatus?: string;
+  isMatched?: boolean;
+  isDemo?: boolean;
+}
+
+interface MatchFeedEntry {
+  id: string;
+  otherId: string;
+  name: string;
+  timestamp: Date;
+}
+
+interface LikeFeedEntry {
+  id: string;
+  fromId: string;
+  name: string;
+  interactionType: string;
+  timestamp: Date;
+}
+
+interface PersistedNotificationState {
+  readIds: string[];
+  dismissedIds: string[];
+}
+
+function getStorageKey(userId: string): string {
+  return `khem_notifications_state_${userId}`;
+}
+
+function parseSafeDate(value: Date | string | null | undefined): Date {
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? new Date() : value;
+  }
+  if (typeof value === 'string' && value.length > 0) {
+    const parsed = new Date(value);
+    if (!Number.isNaN(parsed.getTime())) {
+      return parsed;
+    }
+  }
+  return new Date();
 }
 
 export default function NotificationsScreen() {
-  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const { user } = useAuth();
+  const { proximityMatches, updateProximityMatches, isDemoMode } = useProximityMatching();
+
+  const [matchItems, setMatchItems] = useState<MatchFeedEntry[]>([]);
+  const [likeItems, setLikeItems] = useState<LikeFeedEntry[]>([]);
+  const [interactionsByProfile, setInteractionsByProfile] = useState<Record<string, string>>({});
+  const [readIds, setReadIds] = useState<string[]>([]);
+  const [dismissedIds, setDismissedIds] = useState<string[]>([]);
+  const [submitting, setSubmitting] = useState<{
+    notificationId: string;
+    action: NotificationAction;
+  } | null>(null);
   const [settings, setSettings] = useState<NotificationSettings>({
     newMatches: true,
     newMessages: true,
@@ -33,87 +97,353 @@ export default function NotificationsScreen() {
     pushEnabled: true,
   });
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  useEffect(() => {
-    loadNotifications();
-    loadSettings();
-  }, []);
+  const readIdsRef = useRef<string[]>([]);
+  const dismissedIdsRef = useRef<string[]>([]);
+  const submittingRef = useRef(false);
 
-  const loadNotifications = async () => {
-    // Mock notifications for demo
-    const mockNotifications: NotificationItem[] = [
-      {
-        id: '1',
-        type: 'match',
-        title: '🎉 New Match!',
-        message: 'You and Emma liked each other!',
-        timestamp: new Date(Date.now() - 2 * 60 * 60 * 1000),
-        read: false,
-      },
-      {
-        id: '2',
-        type: 'message',
-        title: '💬 New Message',
-        message: 'Sophia: Hey! Thanks for the match. How\'s your day going?',
-        timestamp: new Date(Date.now() - 4 * 60 * 60 * 1000),
-        read: false,
-      },
-      {
-        id: '3',
-        type: 'proximity',
-        title: '⚡ Khem Smart Matches',
-        message: '3 potential matches nearby at Central Park',
-        timestamp: new Date(Date.now() - 6 * 60 * 60 * 1000),
-        read: true,
-      },
-      {
-        id: '4',
-        type: 'message',
-        title: '💬 New Message',
-        message: 'Olivia: Your art is incredible! Do you have a gallery?',
-        timestamp: new Date(Date.now() - 24 * 60 * 60 * 1000),
-        read: true,
-      },
-      {
-        id: '5',
-        type: 'match',
-        title: '🎉 New Match!',
-        message: 'You and Isabella liked each other!',
-        timestamp: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000),
-        read: true,
-      },
-    ];
+  const persistState = useCallback(
+    async (nextReadIds: string[], nextDismissedIds: string[]) => {
+      if (!user?.id) return;
+      try {
+        const payload: PersistedNotificationState = {
+          readIds: nextReadIds.slice(-300),
+          dismissedIds: nextDismissedIds.slice(-300),
+        };
+        await AsyncStorage.setItem(getStorageKey(user.id), JSON.stringify(payload));
+      } catch (err) {
+        console.error('Failed to persist notification state:', err);
+      }
+    },
+    [user?.id]
+  );
 
-    setNotifications(mockNotifications);
-    setLoading(false);
-  };
-
-  const loadSettings = () => {
+  const loadSettings = useCallback(() => {
     const currentSettings = notificationService.getNotificationSettings();
     setSettings(currentSettings);
-  };
+  }, []);
 
-  const markAsRead = (notificationId: string) => {
-    setNotifications(prev =>
-      prev.map(notification =>
-        notification.id === notificationId
-          ? { ...notification, read: true }
-          : notification
-      )
-    );
-  };
+  const loadNotifications = useCallback(async () => {
+    if (!user?.id) {
+      setMatchItems([]);
+      setLikeItems([]);
+      setInteractionsByProfile({});
+      readIdsRef.current = [];
+      dismissedIdsRef.current = [];
+      setReadIds([]);
+      setDismissedIds([]);
+      setErrorMessage(null);
+      setLoading(false);
+      return;
+    }
 
-  const markAllAsRead = () => {
-    setNotifications(prev =>
-      prev.map(notification => ({ ...notification, read: true }))
-    );
-  };
+    try {
+      setErrorMessage(null);
 
-  const deleteNotification = (notificationId: string) => {
-    setNotifications(prev =>
-      prev.filter(notification => notification.id !== notificationId)
+      const [storedRaw, matchesResult, likesResult, interactionsResult] =
+        await Promise.all([
+          AsyncStorage.getItem(getStorageKey(user.id)),
+          matchingService.getMatches(user.id),
+          matchingService.getLikesReceived(user.id),
+          matchingService.getInteractionHistory(user.id),
+          updateProximityMatches(),
+        ]);
+
+      if (storedRaw) {
+        try {
+          const parsed = JSON.parse(storedRaw) as Partial<PersistedNotificationState>;
+          const nextRead = Array.isArray(parsed.readIds) ? parsed.readIds : [];
+          const nextDismissed = Array.isArray(parsed.dismissedIds)
+            ? parsed.dismissedIds
+            : [];
+          readIdsRef.current = nextRead;
+          dismissedIdsRef.current = nextDismissed;
+          setReadIds(nextRead);
+          setDismissedIds(nextDismissed);
+        } catch {
+          readIdsRef.current = [];
+          dismissedIdsRef.current = [];
+          setReadIds([]);
+          setDismissedIds([]);
+        }
+      } else {
+        readIdsRef.current = [];
+        dismissedIdsRef.current = [];
+        setReadIds([]);
+        setDismissedIds([]);
+      }
+
+      const errors: string[] = [];
+
+      if (matchesResult.error) {
+        console.error('Failed to load match notifications:', matchesResult.error.message);
+        errors.push('matches');
+      } else {
+        setMatchItems(
+          matchesResult.matches
+            .filter(row => Boolean(row.otherProfile?.id))
+            .map(row => ({
+              id: row.id,
+              otherId: row.otherProfile.id,
+              name: row.otherProfile.name || 'Khem User',
+              timestamp: parseSafeDate(row.matched_at),
+            }))
+        );
+      }
+
+      if (likesResult.error) {
+        console.error('Failed to load like notifications:', likesResult.error.message);
+        errors.push('likes');
+      } else {
+        setLikeItems(
+          likesResult.likes.map(like => {
+            const fromProfile = (like as any).from_profile;
+            return {
+              id: String(like.id),
+              fromId: like.from_profile_id,
+              name: fromProfile?.name || 'Someone nearby',
+              interactionType: like.interaction_type,
+              timestamp: parseSafeDate(like.created_at),
+            };
+          })
+        );
+      }
+
+      if (interactionsResult.error) {
+        console.error(
+          'Failed to load interaction history:',
+          interactionsResult.error.message
+        );
+      } else {
+        const nextMap: Record<string, string> = {};
+        // Results are ordered newest-first, so keep the latest entry per profile
+        for (const interaction of interactionsResult.interactions) {
+          if (
+            interaction.to_profile_id &&
+            interaction.interaction_type &&
+            !(interaction.to_profile_id in nextMap)
+          ) {
+            nextMap[interaction.to_profile_id] = interaction.interaction_type;
+          }
+        }
+        setInteractionsByProfile(nextMap);
+      }
+
+      if (errors.length > 0) {
+        setErrorMessage(`Could not load ${errors.join(' or ')} right now.`);
+      }
+    } catch (err) {
+      console.error('Failed to load notifications:', err);
+      setErrorMessage('Could not load notifications right now.');
+    } finally {
+      setLoading(false);
+    }
+  }, [user?.id, updateProximityMatches]);
+
+  useFocusEffect(
+    useCallback(() => {
+      loadSettings();
+      loadNotifications();
+    }, [loadSettings, loadNotifications])
+  );
+
+  const handleRefresh = useCallback(async () => {
+    setRefreshing(true);
+    await loadNotifications();
+    setRefreshing(false);
+  }, [loadNotifications]);
+
+  const notifications = useMemo<NotificationItem[]>(() => {
+    const readSet = new Set(readIds);
+    const dismissedSet = new Set(dismissedIds);
+    const matchedProfileIds = new Set(matchItems.map(m => m.otherId));
+
+    const items: NotificationItem[] = [];
+
+    for (const match of matchItems) {
+      const id = `match-${match.id}`;
+      if (dismissedSet.has(id)) continue;
+      items.push({
+        id,
+        type: 'match',
+        title: 'New Match!',
+        message: `You and ${match.name} liked each other.`,
+        timestamp: match.timestamp,
+        read: readSet.has(id),
+      });
+    }
+
+    for (const like of likeItems) {
+      if (matchedProfileIds.has(like.fromId)) continue;
+      if (interactionsByProfile[like.fromId] === 'pass') continue;
+      const id = `like-${like.id}`;
+      if (dismissedSet.has(id)) continue;
+      const isSuperLike = like.interactionType === 'super_like';
+      items.push({
+        id,
+        type: 'match',
+        title: isSuperLike ? 'New Super Like!' : 'Someone Liked You',
+        message: isSuperLike
+          ? `${like.name} sent you a super like.`
+          : `${like.name} liked your profile.`,
+        timestamp: like.timestamp,
+        read: readSet.has(id),
+        isSuperLike,
+        actionKind: 'incoming_like',
+        targetProfileId: like.fromId,
+        targetName: like.name,
+        interactionStatus: interactionsByProfile[like.fromId],
+        isMatched: false,
+      });
+    }
+
+    for (const pm of proximityMatches) {
+      const rawLastEncounter = pm.proximityScore?.lastEncounter;
+      const parsedEncounter = rawLastEncounter ? new Date(rawLastEncounter) : null;
+      const hasValidEncounter =
+        parsedEncounter !== null && !Number.isNaN(parsedEncounter.getTime());
+      const lastEncounter = hasValidEncounter ? parsedEncounter : new Date();
+      const encounterKey = hasValidEncounter
+        ? String(parsedEncounter.getTime())
+        : 'recent';
+      const id = `proximity-${pm.id}-${encounterKey}`;
+      if (dismissedSet.has(id)) continue;
+      const count = pm.proximityScore?.totalEncounters ?? 0;
+      const methodLabel =
+        pm.encounterMethod === 'both'
+          ? 'Bluetooth and GPS'
+          : pm.encounterMethod === 'bluetooth'
+            ? 'Bluetooth'
+            : 'GPS';
+      items.push({
+        id,
+        type: 'proximity',
+        title: 'Khem Smart Match',
+        message: `Crossed paths with ${pm.name} via ${methodLabel} (${count} ${count === 1 ? 'encounter' : 'encounters'}).`,
+        timestamp: lastEncounter,
+        read: readSet.has(id),
+        actionKind: 'proximity',
+        targetProfileId: pm.id,
+        targetName: pm.name,
+        interactionStatus: interactionsByProfile[pm.id],
+        isMatched: matchedProfileIds.has(pm.id),
+        isDemo: Boolean(pm.isDemo || isDemoMode),
+      });
+    }
+
+    return items.sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime());
+  }, [
+    matchItems,
+    likeItems,
+    proximityMatches,
+    interactionsByProfile,
+    readIds,
+    dismissedIds,
+    isDemoMode,
+  ]);
+
+  const markAsRead = useCallback(
+    (notificationId: string) => {
+      if (readIdsRef.current.includes(notificationId)) return;
+      const nextReadIds = [...readIdsRef.current, notificationId];
+      readIdsRef.current = nextReadIds;
+      setReadIds(nextReadIds);
+      void persistState(nextReadIds, dismissedIdsRef.current);
+    },
+    [persistState]
+  );
+
+  const markAllAsRead = useCallback(() => {
+    const merged = Array.from(
+      new Set([...readIdsRef.current, ...notifications.map(n => n.id)])
     );
-  };
+    readIdsRef.current = merged;
+    setReadIds(merged);
+    void persistState(merged, dismissedIdsRef.current);
+  }, [notifications, persistState]);
+
+  const deleteNotification = useCallback(
+    (notificationId: string) => {
+      if (dismissedIdsRef.current.includes(notificationId)) return;
+      const nextDismissedIds = [...dismissedIdsRef.current, notificationId];
+      dismissedIdsRef.current = nextDismissedIds;
+      setDismissedIds(nextDismissedIds);
+      void persistState(readIdsRef.current, nextDismissedIds);
+    },
+    [persistState]
+  );
+
+  const handleNotificationAction = useCallback(
+    async (notification: NotificationItem, action: NotificationAction) => {
+      if (!user?.id || !notification.targetProfileId || submittingRef.current) return;
+
+      if (notification.isDemo) {
+        Alert.alert(
+          'Sample scenario',
+          'Sample Smart Matches are only for previewing the UI and are not saved.'
+        );
+        return;
+      }
+
+      const targetId = notification.targetProfileId;
+      const targetName = notification.targetName || 'this user';
+
+      submittingRef.current = true;
+      setSubmitting({ notificationId: notification.id, action });
+
+      try {
+        const result =
+          action === 'like'
+            ? await matchingService.likeProfile(user.id, targetId)
+            : { ...(await matchingService.passProfile(user.id, targetId)), match: null };
+
+        if (result.error) {
+          const pgCode = (result.error as { code?: string }).code;
+          if (pgCode === '23505') {
+            markAsRead(notification.id);
+            await loadNotifications();
+            Alert.alert('Already responded', `You already interacted with ${targetName}.`);
+            return;
+          }
+          console.error(`Failed to ${action} profile:`, result.error.message);
+          Alert.alert('Action failed', result.error.message || 'Please try again.');
+          return;
+        }
+
+        setInteractionsByProfile(prev => ({
+          ...prev,
+          [targetId]: action,
+        }));
+        markAsRead(notification.id);
+
+        if (action === 'pass') {
+          return;
+        }
+
+        if (result.match) {
+          await loadNotifications();
+          Alert.alert("It's a Match!", `You and ${targetName} liked each other.`);
+        } else {
+          if (notification.actionKind === 'incoming_like') {
+            await loadNotifications();
+          }
+          Alert.alert(
+            'Like sent!',
+            `If ${targetName} likes you back, you'll match right away.`
+          );
+        }
+      } catch (err) {
+        console.error(`Failed to ${action} profile:`, err);
+        Alert.alert('Action failed', 'Please try again.');
+      } finally {
+        submittingRef.current = false;
+        setSubmitting(null);
+      }
+    },
+    [user?.id, markAsRead, loadNotifications]
+  );
 
   const updateSetting = (key: keyof NotificationSettings, value: boolean) => {
     const newSettings = { ...settings, [key]: value };
@@ -121,8 +451,11 @@ export default function NotificationsScreen() {
     notificationService.updateNotificationSettings(newSettings);
   };
 
-  const getNotificationIcon = (type: string) => {
-    switch (type) {
+  const getNotificationIcon = (notification: NotificationItem) => {
+    if (notification.isSuperLike) {
+      return <Star size={20} color="#1976d2" fill="#1976d2" />;
+    }
+    switch (notification.type) {
       case 'match':
         return <Heart size={20} color={colors.accent} />;
       case 'message':
@@ -135,13 +468,13 @@ export default function NotificationsScreen() {
   };
 
   const formatTime = (date: Date) => {
-    const now = new Date();
-    const diffInHours = Math.floor((now.getTime() - date.getTime()) / (1000 * 60 * 60));
-    
-    if (diffInHours < 1) {
-      const diffInMinutes = Math.floor((now.getTime() - date.getTime()) / (1000 * 60));
-      return `${diffInMinutes}m ago`;
-    }
+    const parsed = parseSafeDate(date);
+    const diffMs = Math.max(0, Date.now() - parsed.getTime());
+    const diffInMinutes = Math.floor(diffMs / (1000 * 60));
+
+    if (diffInMinutes < 1) return 'Just now';
+    if (diffInMinutes < 60) return `${diffInMinutes}m ago`;
+    const diffInHours = Math.floor(diffInMinutes / 60);
     if (diffInHours < 24) return `${diffInHours}h ago`;
     const diffInDays = Math.floor(diffInHours / 24);
     return `${diffInDays}d ago`;
@@ -151,11 +484,10 @@ export default function NotificationsScreen() {
 
   if (loading) {
     return (
-      <LinearGradient
-        colors={colors.gradient.hero}
-        style={styles.container}>
+      <LinearGradient colors={colors.gradient.hero} style={styles.container}>
         <SafeAreaView style={styles.container}>
           <View style={styles.loadingContainer}>
+            <ActivityIndicator size="large" color="white" />
             <Text style={styles.loadingText}>Loading notifications...</Text>
           </View>
         </SafeAreaView>
@@ -164,9 +496,7 @@ export default function NotificationsScreen() {
   }
 
   return (
-    <LinearGradient
-      colors={colors.gradient.hero}
-      style={styles.container}>
+    <LinearGradient colors={colors.gradient.hero} style={styles.container}>
       <SafeAreaView style={styles.container}>
         <View style={styles.header}>
           <View style={styles.headerLeft}>
@@ -190,7 +520,7 @@ export default function NotificationsScreen() {
           {/* Notification Settings */}
           <View style={styles.settingsSection}>
             <Text style={styles.sectionTitle}>Notification Settings</Text>
-            
+
             <View style={styles.settingsList}>
               <View style={styles.settingItem}>
                 <View style={styles.settingLeft}>
@@ -199,7 +529,7 @@ export default function NotificationsScreen() {
                 </View>
                 <Switch
                   value={settings.newMatches}
-                  onValueChange={(value) => updateSetting('newMatches', value)}
+                  onValueChange={value => updateSetting('newMatches', value)}
                   trackColor={{ false: '#ddd', true: colors.accent }}
                   thumbColor="white"
                 />
@@ -212,7 +542,7 @@ export default function NotificationsScreen() {
                 </View>
                 <Switch
                   value={settings.newMessages}
-                  onValueChange={(value) => updateSetting('newMessages', value)}
+                  onValueChange={value => updateSetting('newMessages', value)}
                   trackColor={{ false: '#ddd', true: colors.accent }}
                   thumbColor="white"
                 />
@@ -225,7 +555,7 @@ export default function NotificationsScreen() {
                 </View>
                 <Switch
                   value={settings.proximityAlerts}
-                  onValueChange={(value) => updateSetting('proximityAlerts', value)}
+                  onValueChange={value => updateSetting('proximityAlerts', value)}
                   trackColor={{ false: '#ddd', true: colors.accent }}
                   thumbColor="white"
                 />
@@ -238,7 +568,7 @@ export default function NotificationsScreen() {
                 </View>
                 <Switch
                   value={settings.pushEnabled}
-                  onValueChange={(value) => updateSetting('pushEnabled', value)}
+                  onValueChange={value => updateSetting('pushEnabled', value)}
                   trackColor={{ false: '#ddd', true: colors.accent }}
                   thumbColor="white"
                 />
@@ -247,49 +577,141 @@ export default function NotificationsScreen() {
           </View>
 
           {/* Notifications List */}
-          <ScrollView style={styles.notificationsList} showsVerticalScrollIndicator={false}>
+          <ScrollView
+            style={styles.notificationsList}
+            contentContainerStyle={styles.notificationsContent}
+            showsVerticalScrollIndicator={false}
+            refreshControl={
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={handleRefresh}
+                tintColor={colors.accent}
+              />
+            }>
             <Text style={styles.sectionTitle}>Recent Notifications</Text>
-            
+
+            {errorMessage && <Text style={styles.errorText}>{errorMessage}</Text>}
+
             {notifications.length > 0 ? (
-              notifications.map((notification) => (
-                <TouchableOpacity
-                  key={notification.id}
-                  style={[
-                    styles.notificationItem,
-                    !notification.read && styles.unreadNotification,
-                  ]}
-                  onPress={() => markAsRead(notification.id)}>
-                  
-                  <View style={styles.notificationContent}>
-                    <View style={styles.notificationHeader}>
-                      <View style={styles.notificationLeft}>
-                        {getNotificationIcon(notification.type)}
-                        <Text style={styles.notificationTitle}>{notification.title}</Text>
+              notifications.map(notification => {
+                const isSubmittingPass =
+                  submitting?.notificationId === notification.id &&
+                  submitting.action === 'pass';
+                const isSubmittingLike =
+                  submitting?.notificationId === notification.id &&
+                  submitting.action === 'like';
+                const actionsDisabled = submitting !== null;
+
+                return (
+                  <TouchableOpacity
+                    key={notification.id}
+                    style={[
+                      styles.notificationItem,
+                      !notification.read && styles.unreadNotification,
+                    ]}
+                    onPress={() => markAsRead(notification.id)}>
+                    <View style={styles.notificationContent}>
+                      <View style={styles.notificationHeader}>
+                        <View style={styles.notificationLeft}>
+                          {getNotificationIcon(notification)}
+                          <Text style={styles.notificationTitle}>
+                            {notification.title}
+                          </Text>
+                        </View>
+                        <View style={styles.notificationRight}>
+                          {!notification.read && <View style={styles.unreadDot} />}
+                          <Text style={styles.notificationTime}>
+                            {formatTime(notification.timestamp)}
+                          </Text>
+                          <TouchableOpacity
+                            onPress={() => deleteNotification(notification.id)}
+                            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                            style={styles.deleteButton}>
+                            <X size={16} color="#999" />
+                          </TouchableOpacity>
+                        </View>
                       </View>
-                      <View style={styles.notificationRight}>
-                        <Text style={styles.notificationTime}>
-                          {formatTime(notification.timestamp)}
-                        </Text>
-                        <TouchableOpacity
-                          onPress={() => deleteNotification(notification.id)}
-                          style={styles.deleteButton}>
-                          <X size={16} color="#999" />
-                        </TouchableOpacity>
-                      </View>
+
+                      <Text style={styles.notificationMessage}>
+                        {notification.message}
+                      </Text>
+
+                      {notification.actionKind && (
+                        <View style={styles.actionSection}>
+                          {notification.isMatched ? (
+                            <View style={styles.statusPill}>
+                              <Heart
+                                size={14}
+                                color={colors.accent}
+                                fill={colors.accent}
+                              />
+                              <Text style={styles.statusPillText}>Matched</Text>
+                            </View>
+                          ) : notification.interactionStatus === 'like' ||
+                            notification.interactionStatus === 'super_like' ? (
+                            <View style={styles.statusPill}>
+                              <Heart size={14} color={colors.accent} />
+                              <Text style={styles.statusPillText}>
+                                {notification.interactionStatus === 'super_like'
+                                  ? 'Super-liked — waiting for them'
+                                  : 'Liked — waiting for them'}
+                              </Text>
+                            </View>
+                          ) : notification.interactionStatus === 'pass' ? (
+                            <View style={styles.statusPill}>
+                              <Text style={styles.statusPillText}>Passed</Text>
+                            </View>
+                          ) : (
+                            <View style={styles.actionRow}>
+                              <TouchableOpacity
+                                style={[styles.actionButton, styles.passButton]}
+                                disabled={actionsDisabled}
+                                onPress={() =>
+                                  handleNotificationAction(notification, 'pass')
+                                }>
+                                {isSubmittingPass ? (
+                                  <ActivityIndicator size="small" color="#555" />
+                                ) : (
+                                  <>
+                                    <X size={15} color="#555" />
+                                    <Text style={styles.passButtonText}>Pass</Text>
+                                  </>
+                                )}
+                              </TouchableOpacity>
+
+                              <TouchableOpacity
+                                style={[styles.actionButton, styles.likeButton]}
+                                disabled={actionsDisabled}
+                                onPress={() =>
+                                  handleNotificationAction(notification, 'like')
+                                }>
+                                {isSubmittingLike ? (
+                                  <ActivityIndicator size="small" color="white" />
+                                ) : (
+                                  <>
+                                    <Heart size={15} color="white" fill="white" />
+                                    <Text style={styles.likeButtonText}>
+                                      {notification.actionKind === 'incoming_like'
+                                        ? 'Like Back'
+                                        : 'Like'}
+                                    </Text>
+                                  </>
+                                )}
+                              </TouchableOpacity>
+                            </View>
+                          )}
+                        </View>
+                      )}
                     </View>
-                    
-                    <Text style={styles.notificationMessage}>{notification.message}</Text>
-                    
-                    {!notification.read && <View style={styles.unreadDot} />}
-                  </View>
-                </TouchableOpacity>
-              ))
+                  </TouchableOpacity>
+                );
+              })
             ) : (
               <View style={styles.emptyState}>
                 <Bell size={48} color="#ccc" />
                 <Text style={styles.emptyTitle}>No notifications yet</Text>
                 <Text style={styles.emptySubtext}>
-                  You'll see notifications for matches, messages, and proximity alerts here
+                  You'll see notifications for matches, likes, and proximity alerts here
                 </Text>
               </View>
             )}
@@ -314,7 +736,6 @@ const styles = StyleSheet.create({
   headerLeft: {
     flexDirection: 'row',
     alignItems: 'center',
-    position: 'relative',
   },
   title: {
     fontSize: 28,
@@ -323,13 +744,12 @@ const styles = StyleSheet.create({
     marginLeft: 8,
   },
   unreadBadge: {
-    position: 'absolute',
-    top: -8,
-    right: -8,
+    marginLeft: 8,
     backgroundColor: colors.accent,
     borderRadius: 10,
     minWidth: 20,
     height: 20,
+    paddingHorizontal: 5,
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 2,
@@ -358,6 +778,7 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: 'center',
     alignItems: 'center',
+    gap: 12,
   },
   loadingText: {
     color: 'white',
@@ -409,7 +830,16 @@ const styles = StyleSheet.create({
   },
   notificationsList: {
     flex: 1,
+  },
+  notificationsContent: {
     padding: 20,
+    paddingBottom: 32,
+  },
+  errorText: {
+    color: '#c62828',
+    fontSize: 14,
+    fontFamily: 'Inter-Medium',
+    marginBottom: 12,
   },
   notificationItem: {
     backgroundColor: 'white',
@@ -421,19 +851,16 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.1,
     shadowRadius: 4,
     elevation: 2,
-    position: 'relative',
   },
   unreadNotification: {
     borderLeftWidth: 4,
     borderLeftColor: colors.accent,
   },
-  notificationContent: {
-    
-  },
+  notificationContent: {},
   notificationHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    alignItems: 'flex-start',
+    alignItems: 'center',
     marginBottom: 8,
   },
   notificationLeft: {
@@ -468,13 +895,62 @@ const styles = StyleSheet.create({
     lineHeight: 20,
   },
   unreadDot: {
-    position: 'absolute',
-    top: 12,
-    right: 12,
     width: 8,
     height: 8,
     borderRadius: 4,
     backgroundColor: colors.accent,
+  },
+  actionSection: {
+    marginTop: 12,
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: '#f0f0f0',
+  },
+  actionRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  actionButton: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 9,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    minHeight: 38,
+  },
+  passButton: {
+    backgroundColor: '#f2f2f5',
+  },
+  passButtonText: {
+    fontSize: 13,
+    fontFamily: 'Inter-SemiBold',
+    color: '#555',
+  },
+  likeButton: {
+    backgroundColor: colors.accent,
+  },
+  likeButtonText: {
+    fontSize: 13,
+    fontFamily: 'Inter-SemiBold',
+    color: 'white',
+  },
+  statusPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 6,
+    backgroundColor: '#f6f6f9',
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+  },
+  statusPillText: {
+    fontSize: 12,
+    fontFamily: 'Inter-Medium',
+    color: '#555',
   },
   emptyState: {
     alignItems: 'center',
