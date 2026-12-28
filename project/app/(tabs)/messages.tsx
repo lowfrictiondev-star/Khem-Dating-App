@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -7,78 +7,112 @@ import {
   TouchableOpacity,
   Image,
   TextInput,
-  Platform,
+  RefreshControl,
+  ActivityIndicator,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useFocusEffect, useRouter } from 'expo-router';
 import { Search, MessageCircle } from 'lucide-react-native';
-import { mockUsers } from '@/data/mockUsers';
-import { Match, Message } from '@/types/User';
+import { useAuth } from '@/hooks/useAuth';
+// Match the exact filename casing in services/ (e.g., MessagingService vs messagingservice)
+import { messagingService, ConversationSummary } from '@/services/MessagingService';
 import { colors } from '@/theme/colors';
 
-// Mock conversations data
-const mockConversations: (Match & { lastMessage: Message })[] = __DEV__ && Platform.OS !== 'web' ? [
-  {
-    id: '1',
-    user: mockUsers[0],
-    matchedAt: new Date(Date.now() - 2 * 60 * 60 * 1000),
-    lastMessage: {
-      id: '1',
-      text: 'Hey! Thanks for the match. How\'s your day going? 😊',
-      senderId: mockUsers[0].id,
-      timestamp: new Date(Date.now() - 30 * 60 * 1000),
-      read: false,
-    },
-  },
-  {
-    id: '2',
-    user: mockUsers[1],
-    matchedAt: new Date(Date.now() - 24 * 60 * 60 * 1000),
-    lastMessage: {
-      id: '2',
-      text: 'That yoga class sounds amazing! I\'d love to join sometime',
-      senderId: 'me',
-      timestamp: new Date(Date.now() - 2 * 60 * 60 * 1000),
-      read: true,
-    },
-  },
-  {
-    id: '3',
-    user: mockUsers[2],
-    matchedAt: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000),
-    lastMessage: {
-      id: '3',
-      text: 'Your art is incredible! Do you have a gallery?',
-      senderId: mockUsers[2].id,
-      timestamp: new Date(Date.now() - 24 * 60 * 60 * 1000),
-      read: true,
-    },
-  },
-] : [];
+function formatRelativeTime(date: Date): string {
+  if (!(date instanceof Date) || Number.isNaN(date.getTime())) return '';
+  const diffMs = Math.max(0, Date.now() - date.getTime());
+  const minutes = Math.floor(diffMs / 60000);
+  if (minutes < 1) return 'now';
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h`;
+  const days = Math.floor(hours / 24);
+  return `${days}d`;
+}
 
 export default function MessagesScreen() {
-  const [searchQuery, setSearchQuery] = useState('');
+  const router = useRouter();
+  const { user } = useAuth();
 
-  const filteredConversations = mockConversations.filter(conversation =>
-    conversation.user.name.toLowerCase().includes(searchQuery.toLowerCase())
+  const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const requestIdRef = useRef(0);
+
+  const loadConversations = useCallback(async () => {
+    const requestId = ++requestIdRef.current;
+
+    if (!user?.id) {
+      if (requestId === requestIdRef.current) {
+        setConversations([]);
+        setErrorMessage(null);
+        setLoading(false);
+      }
+      return;
+    }
+
+    try {
+      setErrorMessage(null);
+      const { conversations: next, error } =
+        await messagingService.getConversationsForUser(user.id);
+
+      if (requestId !== requestIdRef.current) return;
+
+      if (error) {
+        console.error('Failed to load conversations:', error.message);
+        setErrorMessage('Could not load conversations right now.');
+        setConversations([]);
+        return;
+      }
+
+      setConversations(next);
+    } catch (err) {
+      if (requestId !== requestIdRef.current) return;
+      console.error('Failed to load conversations:', err);
+      setErrorMessage('Could not load conversations right now.');
+    } finally {
+      if (requestId === requestIdRef.current) {
+        setLoading(false);
+      }
+    }
+  }, [user?.id]);
+
+  useFocusEffect(
+    useCallback(() => {
+      void loadConversations();
+      return () => {
+        requestIdRef.current += 1;
+      };
+    }, [loadConversations])
   );
 
-  const formatTime = (date: Date) => {
-    const now = new Date();
-    const diffInHours = Math.floor((now.getTime() - date.getTime()) / (1000 * 60 * 60));
-    
-    if (diffInHours < 1) {
-      const diffInMinutes = Math.floor((now.getTime() - date.getTime()) / (1000 * 60));
-      return `${diffInMinutes}m`;
-    }
-    if (diffInHours < 24) return `${diffInHours}h`;
-    const diffInDays = Math.floor(diffInHours / 24);
-    return `${diffInDays}d`;
-  };
+  const handleRefresh = useCallback(async () => {
+    setRefreshing(true);
+    await loadConversations();
+    setRefreshing(false);
+  }, [loadConversations]);
 
-  const handleConversationPress = (conversation: Match & { lastMessage: Message }) => {
-    // Navigate to chat screen (would implement with router)
-    console.log('Open chat with:', conversation.user.name);
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const filteredConversations = conversations.filter(conversation => {
+    if (!normalizedQuery) return true;
+    const nameMatch = (conversation.otherUser.name || '')
+      .toLowerCase()
+      .includes(normalizedQuery);
+    const previewMatch = (conversation.lastMessage?.content || '')
+      .toLowerCase()
+      .includes(normalizedQuery);
+    return nameMatch || previewMatch;
+  });
+
+  const handleConversationPress = (conversation: ConversationSummary) => {
+    router.push({
+      pathname: '/chat/[matchId]',
+      params: { matchId: conversation.matchId },
+    } as any);
   };
 
   return (
@@ -90,7 +124,10 @@ export default function MessagesScreen() {
       <SafeAreaView style={styles.container}>
         <View style={styles.header}>
           <Text style={styles.title}>Messages</Text>
-          <Text style={styles.subtitle}>{mockConversations.length} conversations</Text>
+          <Text style={styles.subtitle}>
+            {conversations.length}{' '}
+            {conversations.length === 1 ? 'conversation' : 'conversations'}
+          </Text>
         </View>
 
         <View style={styles.content}>
@@ -107,62 +144,102 @@ export default function MessagesScreen() {
           </View>
 
           {/* Conversations List */}
-          <ScrollView style={styles.conversationsList} showsVerticalScrollIndicator={false}>
-            {filteredConversations.length > 0 ? (
-              filteredConversations.map((conversation) => (
-                <TouchableOpacity
-                  key={conversation.id}
-                  style={styles.conversationRow}
-                  onPress={() => handleConversationPress(conversation)}>
-                  <View style={styles.avatarContainer}>
-                    <Image source={{ uri: conversation.user.photos[0] }} style={styles.avatar} />
-                    {!conversation.lastMessage.read && conversation.lastMessage.senderId !== 'me' && (
-                      <View style={styles.onlineDot} />
-                    )}
-                  </View>
-                  
-                  <View style={styles.conversationContent}>
-                    <View style={styles.conversationHeader}>
-                      <Text style={styles.conversationName}>{conversation.user.name}</Text>
-                      <Text style={styles.conversationTime}>
-                        {formatTime(conversation.lastMessage.timestamp)}
-                      </Text>
-                    </View>
-                    
-                    <View style={styles.messageRow}>
-                      <Text 
-                        style={[
-                          styles.lastMessage,
-                          !conversation.lastMessage.read && 
-                          conversation.lastMessage.senderId !== 'me' && 
-                          styles.unreadMessage
-                        ]}
-                        numberOfLines={1}>
-                        {conversation.lastMessage.senderId === 'me' ? 'You: ' : ''}
-                        {conversation.lastMessage.text}
-                      </Text>
-                      {!conversation.lastMessage.read && conversation.lastMessage.senderId !== 'me' && (
-                        <View style={styles.unreadDot} />
-                      )}
-                    </View>
-                  </View>
-                </TouchableOpacity>
-              ))
-            ) : (
-              <View style={styles.emptyState}>
-                <MessageCircle size={64} color="#ccc" />
-                <Text style={styles.emptyTitle}>
-                  {searchQuery ? 'No conversations found' : 'No messages yet'}
-                </Text>
-                <Text style={styles.emptySubtext}>
-                  {searchQuery 
-                    ? 'Try searching for a different name'
-                    : 'Start conversations with your Khem matches!'
-                  }
-                </Text>
-              </View>
-            )}
-          </ScrollView>
+          {loading ? (
+            <View style={styles.loadingState}>
+              <ActivityIndicator size="large" color={colors.accent} />
+            </View>
+          ) : (
+            <ScrollView
+              style={styles.conversationsList}
+              showsVerticalScrollIndicator={false}
+              refreshControl={
+                <RefreshControl
+                  refreshing={refreshing}
+                  onRefresh={handleRefresh}
+                  tintColor={colors.accent}
+                />
+              }>
+              {errorMessage && <Text style={styles.errorText}>{errorMessage}</Text>}
+
+              {filteredConversations.length > 0 ? (
+                filteredConversations.map(conversation => {
+                  const avatarUri = Array.isArray(conversation.otherUser.photos)
+                    ? conversation.otherUser.photos.find(
+                        (url): url is string => typeof url === 'string' && url.length > 0
+                      )
+                    : undefined;
+                  const initial = (conversation.otherUser.name || 'K')
+                    .charAt(0)
+                    .toUpperCase();
+                  const lastMessage = conversation.lastMessage;
+                  const hasUnread = conversation.unreadCount > 0;
+                  const previewText = lastMessage
+                    ? `${lastMessage.sender_id === user?.id ? 'You: ' : ''}${lastMessage.content}`
+                    : 'New match — tap to say hello!';
+
+                  return (
+                    <TouchableOpacity
+                      key={conversation.matchId}
+                      style={styles.conversationRow}
+                      onPress={() => handleConversationPress(conversation)}>
+                      <View style={styles.avatarContainer}>
+                        {avatarUri ? (
+                          <Image source={{ uri: avatarUri }} style={styles.avatar} />
+                        ) : (
+                          <View style={[styles.avatar, styles.avatarPlaceholder]}>
+                            <Text style={styles.avatarInitial}>{initial}</Text>
+                          </View>
+                        )}
+                      </View>
+
+                      <View style={styles.conversationContent}>
+                        <View style={styles.conversationHeader}>
+                          <Text style={styles.conversationName} numberOfLines={1}>
+                            {conversation.otherUser.name}
+                          </Text>
+                          <Text style={styles.conversationTime}>
+                            {formatRelativeTime(conversation.sortTime)}
+                          </Text>
+                        </View>
+
+                        <View style={styles.messageRow}>
+                          <Text
+                            style={[
+                              styles.lastMessage,
+                              hasUnread && styles.unreadMessage,
+                            ]}
+                            numberOfLines={1}>
+                            {previewText}
+                          </Text>
+                          {hasUnread && (
+                            <View style={styles.unreadBadge}>
+                              <Text style={styles.unreadBadgeText}>
+                                {conversation.unreadCount > 99
+                                  ? '99+'
+                                  : conversation.unreadCount}
+                              </Text>
+                            </View>
+                          )}
+                        </View>
+                      </View>
+                    </TouchableOpacity>
+                  );
+                })
+              ) : (
+                <View style={styles.emptyState}>
+                  <MessageCircle size={64} color="#ccc" />
+                  <Text style={styles.emptyTitle}>
+                    {searchQuery ? 'No conversations found' : 'No messages yet'}
+                  </Text>
+                  <Text style={styles.emptySubtext}>
+                    {searchQuery
+                      ? 'Try searching for a different name'
+                      : 'Start conversations with your Khem matches!'}
+                  </Text>
+                </View>
+              )}
+            </ScrollView>
+          )}
         </View>
       </SafeAreaView>
     </LinearGradient>
@@ -212,6 +289,18 @@ const styles = StyleSheet.create({
     fontFamily: 'Inter-Regular',
     color: '#333',
   },
+  loadingState: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 60,
+  },
+  errorText: {
+    color: '#c62828',
+    textAlign: 'center',
+    padding: 16,
+    fontFamily: 'Inter-Medium',
+  },
   conversationsList: {
     flex: 1,
   },
@@ -232,16 +321,15 @@ const styles = StyleSheet.create({
     height: 60,
     borderRadius: 30,
   },
-  onlineDot: {
-    position: 'absolute',
-    top: 2,
-    right: 2,
-    width: 16,
-    height: 16,
-    borderRadius: 8,
-    backgroundColor: '#4CAF50',
-    borderWidth: 2,
-    borderColor: 'white',
+  avatarPlaceholder: {
+    backgroundColor: '#e8e8ee',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarInitial: {
+    fontSize: 22,
+    fontFamily: 'Inter-Bold',
+    color: colors.accent,
   },
   conversationContent: {
     flex: 1,
@@ -256,6 +344,8 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontFamily: 'Inter-SemiBold',
     color: '#333',
+    flex: 1,
+    marginRight: 8,
   },
   conversationTime: {
     fontSize: 12,
@@ -275,14 +365,22 @@ const styles = StyleSheet.create({
   },
   unreadMessage: {
     fontFamily: 'Inter-SemiBold',
-    color: '#333',
+    color: '#222',
   },
-  unreadDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
+  unreadBadge: {
     backgroundColor: colors.accent,
+    borderRadius: 10,
+    minWidth: 20,
+    height: 20,
+    paddingHorizontal: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
     marginLeft: 8,
+  },
+  unreadBadgeText: {
+    color: 'white',
+    fontSize: 11,
+    fontFamily: 'Inter-Bold',
   },
   emptyState: {
     alignItems: 'center',

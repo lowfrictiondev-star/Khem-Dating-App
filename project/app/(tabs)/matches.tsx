@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -13,13 +13,23 @@ import {
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useFocusEffect } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import { MatchCard } from '@/components/MatchCard';
 import { Match, User } from '@/types/User';
 import { useAuth } from '@/hooks/useAuth';
 import { useProximityMatching, ProximityMatch } from '@/hooks/useProximityMatching';
 import { matchingService } from '@/services/MatchingService';
-import { Heart, Users, Bluetooth, MapPin, Star, X } from 'lucide-react-native';
+// Match the exact filename casing in services/ (e.g., MessagingService vs messagingservice)
+import { messagingService, MatchMessageSummary } from '@/services/MessagingService';
+import {
+  Heart,
+  Users,
+  Bluetooth,
+  MapPin,
+  Star,
+  X,
+  MessageCircle,
+} from 'lucide-react-native';
 import { colors } from '@/theme/colors';
 
 interface ProfilePhotoRow {
@@ -67,10 +77,14 @@ function mapProfileToUser(profile: any): User {
 }
 
 export default function MatchesScreen() {
+  const router = useRouter();
   const { user } = useAuth();
   const { proximityMatches, updateProximityMatches } = useProximityMatching();
 
   const [matches, setMatches] = useState<Match[]>([]);
+  const [messageSummaries, setMessageSummaries] = useState<
+    Record<string, MatchMessageSummary>
+  >({});
   const [interactionsByProfile, setInteractionsByProfile] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -78,12 +92,20 @@ export default function MatchesScreen() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [selectedMatch, setSelectedMatch] = useState<Match | null>(null);
 
+  const requestIdRef = useRef(0);
+  const submittingRef = useRef(false);
+
   const loadMatches = useCallback(async () => {
+    const requestId = ++requestIdRef.current;
+
     if (!user?.id) {
-      setMatches([]);
-      setInteractionsByProfile({});
-      setErrorMessage(null);
-      setLoading(false);
+      if (requestId === requestIdRef.current) {
+        setMatches([]);
+        setMessageSummaries({});
+        setInteractionsByProfile({});
+        setErrorMessage(null);
+        setLoading(false);
+      }
       return;
     }
 
@@ -94,6 +116,8 @@ export default function MatchesScreen() {
         matchingService.getInteractionHistory(user.id),
         updateProximityMatches(),
       ]);
+
+      if (requestId !== requestIdRef.current) return;
 
       if (interactionsResult.error) {
         console.error('Failed to load interaction history:', interactionsResult.error.message);
@@ -116,6 +140,7 @@ export default function MatchesScreen() {
         console.error('Failed to load matches:', error.message);
         setErrorMessage('Could not load matches right now.');
         setMatches([]);
+        setMessageSummaries({});
         return;
       }
 
@@ -128,17 +153,41 @@ export default function MatchesScreen() {
         }));
 
       setMatches(mapped);
+
+      if (mapped.length === 0) {
+        setMessageSummaries({});
+        return;
+      }
+
+      const summaryResult = await messagingService.getMessageSummariesForMatches(
+        mapped.map(m => m.id),
+        user.id
+      );
+
+      if (requestId !== requestIdRef.current) return;
+
+      if (summaryResult.error) {
+        console.error('Failed to load message previews:', summaryResult.error.message);
+      } else {
+        setMessageSummaries(summaryResult.summaries);
+      }
     } catch (err) {
+      if (requestId !== requestIdRef.current) return;
       console.error('Failed to load matches:', err);
       setErrorMessage('Could not load matches right now.');
     } finally {
-      setLoading(false);
+      if (requestId === requestIdRef.current) {
+        setLoading(false);
+      }
     }
   }, [user?.id, updateProximityMatches]);
 
   useFocusEffect(
     useCallback(() => {
-      loadMatches();
+      void loadMatches();
+      return () => {
+        requestIdRef.current += 1;
+      };
     }, [loadMatches])
   );
 
@@ -160,13 +209,22 @@ export default function MatchesScreen() {
     });
   };
 
+  const handleOpenChat = (matchId: string) => {
+    setSelectedMatch(null);
+    router.push({
+      pathname: '/chat/[matchId]',
+      params: { matchId },
+    } as any);
+  };
+
   const handleInteraction = async (
     targetProfileId: string,
     targetName: string,
     action: InteractionAction
   ) => {
-    if (!user?.id || submittingAction) return;
+    if (!user?.id || submittingRef.current) return;
 
+    submittingRef.current = true;
     setSubmittingAction(action);
     try {
       const result =
@@ -199,9 +257,24 @@ export default function MatchesScreen() {
       }
 
       if (result.match) {
+        const newMatchId = result.match.id;
         await loadMatches();
         setSelectedMatch(null);
-        Alert.alert("It's a Match!", `You and ${targetName} liked each other.`);
+        Alert.alert(
+          "It's a Match!",
+          `You and ${targetName} liked each other.`,
+          [
+            { text: 'Keep browsing', style: 'cancel' },
+            ...(newMatchId
+              ? [
+                  {
+                    text: 'Send Message',
+                    onPress: () => handleOpenChat(newMatchId),
+                  },
+                ]
+              : []),
+          ]
+        );
       } else {
         Alert.alert(
           action === 'super_like' ? 'Super Like sent!' : 'Like sent!',
@@ -212,6 +285,7 @@ export default function MatchesScreen() {
       console.error(`Failed to ${action} profile:`, err);
       Alert.alert('Action failed', 'Please try again.');
     } finally {
+      submittingRef.current = false;
       setSubmittingAction(null);
     }
   };
@@ -220,13 +294,27 @@ export default function MatchesScreen() {
     ? proximityMatches.find(match => match.id === selectedMatch.user.id)
     : undefined;
 
-  const isSelectedAlreadyMatched = selectedMatch
-    ? matches.some(match => match.user.id === selectedMatch.user.id)
-    : false;
+  const matchedEntry = selectedMatch
+    ? matches.find(
+        match =>
+          match.id === selectedMatch.id || match.user.id === selectedMatch.user.id
+      )
+    : undefined;
 
   const selectedInteraction = selectedProximityMatch
     ? interactionsByProfile[selectedProximityMatch.id]
     : undefined;
+
+  // Order message rows by most recent message timestamp (falling back to matchedAt)
+  const messageSortedMatches = [...matches].sort((a, b) => {
+    const timeA = new Date(
+      messageSummaries[a.id]?.lastMessage?.created_at || a.matchedAt
+    ).getTime();
+    const timeB = new Date(
+      messageSummaries[b.id]?.lastMessage?.created_at || b.matchedAt
+    ).getTime();
+    return (Number.isNaN(timeB) ? 0 : timeB) - (Number.isNaN(timeA) ? 0 : timeA);
+  });
 
   const hasAnyItems = matches.length > 0 || proximityMatches.length > 0;
 
@@ -341,14 +429,22 @@ export default function MatchesScreen() {
                   <View style={styles.section}>
                     <Text style={styles.sectionTitle}>Messages</Text>
                     <View style={styles.messagesContainer}>
-                      {matches.map(match => {
+                      {messageSortedMatches.map(match => {
                         const avatarUri = match.user.photos?.[0];
                         const initial = (match.user.name || 'K').charAt(0).toUpperCase();
+                        const summary = messageSummaries[match.id];
+                        const lastMessage = summary?.lastMessage;
+                        const hasUnread = (summary?.unreadCount ?? 0) > 0;
+                        const previewText = lastMessage
+                          ? `${lastMessage.sender_id === user?.id ? 'You: ' : ''}${lastMessage.content}`
+                          : 'Say hello to your new match!';
+                        const displayDate = lastMessage?.created_at || match.matchedAt;
+
                         return (
                           <TouchableOpacity
                             key={match.id}
                             style={styles.messageRow}
-                            onPress={() => handleMatchPress(match)}>
+                            onPress={() => handleOpenChat(match.id)}>
                             {avatarUri ? (
                               <Image source={{ uri: avatarUri }} style={styles.avatar} />
                             ) : (
@@ -357,16 +453,23 @@ export default function MatchesScreen() {
                               </View>
                             )}
                             <View style={styles.messageContent}>
-                              <Text style={styles.messageName}>{match.user.name}</Text>
-                              <Text style={styles.messagePreview}>
-                                Say hello to your new match!
+                              <Text style={styles.messageName} numberOfLines={1}>
+                                {match.user.name}
+                              </Text>
+                              <Text
+                                style={[
+                                  styles.messagePreview,
+                                  hasUnread && styles.unreadPreview,
+                                ]}
+                                numberOfLines={1}>
+                                {previewText}
                               </Text>
                             </View>
                             <View style={styles.messageTime}>
                               <Text style={styles.timeText}>
-                                {formatRelativeTime(match.matchedAt)}
+                                {formatRelativeTime(displayDate)}
                               </Text>
-                              <View style={styles.unreadDot} />
+                              {hasUnread && <View style={styles.unreadDot} />}
                             </View>
                           </TouchableOpacity>
                         );
@@ -466,13 +569,23 @@ export default function MatchesScreen() {
                   )}
 
                   <View style={styles.actionSection}>
-                    {isSelectedAlreadyMatched ? (
-                      <View style={styles.statusBanner}>
-                        <Heart size={16} color={colors.accent} fill={colors.accent} />
-                        <Text style={styles.statusBannerText}>
-                          You and {selectedProximityMatch.name} are matched!
-                        </Text>
-                      </View>
+                    {matchedEntry ? (
+                      <>
+                        <View style={styles.statusBanner}>
+                          <Heart size={16} color={colors.accent} fill={colors.accent} />
+                          <Text style={styles.statusBannerText}>
+                            You and {selectedProximityMatch.name} are matched!
+                          </Text>
+                        </View>
+                        <TouchableOpacity
+                          style={styles.sendMessageButton}
+                          onPress={() => handleOpenChat(matchedEntry.id)}>
+                          <MessageCircle size={18} color="white" />
+                          <Text style={styles.sendMessageButtonText}>
+                            Message {matchedEntry.user.name}
+                          </Text>
+                        </TouchableOpacity>
+                      </>
                     ) : selectedInteraction === 'like' ||
                       selectedInteraction === 'super_like' ? (
                       <View style={styles.statusBanner}>
@@ -554,9 +667,23 @@ export default function MatchesScreen() {
                   </View>
                 </>
               ) : (
-                <Text style={styles.venueAddress}>
-                  No verified shared-encounter details are available for this match.
-                </Text>
+                <>
+                  <Text style={styles.venueAddress}>
+                    No verified shared-encounter details are available for this match.
+                  </Text>
+                  {matchedEntry && (
+                    <View style={styles.actionSection}>
+                      <TouchableOpacity
+                        style={styles.sendMessageButton}
+                        onPress={() => handleOpenChat(matchedEntry.id)}>
+                        <MessageCircle size={18} color="white" />
+                        <Text style={styles.sendMessageButtonText}>
+                          Message {matchedEntry.user.name}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                  )}
+                </>
               )}
             </View>
           </View>
@@ -705,8 +832,13 @@ const styles = StyleSheet.create({
     fontFamily: 'Inter-Regular',
     color: '#666',
   },
+  unreadPreview: {
+    fontFamily: 'Inter-SemiBold',
+    color: '#222',
+  },
   messageTime: {
     alignItems: 'center',
+    marginLeft: 8,
   },
   timeText: {
     fontSize: 12,
@@ -845,6 +977,22 @@ const styles = StyleSheet.create({
   },
   likeButtonText: {
     fontSize: 14,
+    fontFamily: 'Inter-SemiBold',
+    color: 'white',
+  },
+  sendMessageButton: {
+    marginTop: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: colors.accent,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    borderRadius: 14,
+  },
+  sendMessageButtonText: {
+    fontSize: 15,
     fontFamily: 'Inter-SemiBold',
     color: 'white',
   },
