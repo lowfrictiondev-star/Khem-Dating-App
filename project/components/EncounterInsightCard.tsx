@@ -9,7 +9,7 @@ import {
 import { LinearGradient } from 'expo-linear-gradient';
 import { MapPin, Clock, Zap, Bluetooth, Wifi, Radar } from 'lucide-react-native';
 import { ProximityScore } from '@/services/ProximityService';
-import { User } from '@/types/User';
+import { User, getPublicDisplayName } from '@/types/User';
 
 const { width: screenWidth } = Dimensions.get('window');
 
@@ -28,7 +28,7 @@ export function EncounterInsightCard({ score, user }: EncounterInsightCardProps)
   const formatTimeAgo = (date: Date) => {
     const now = new Date();
     const diffInHours = Math.floor((now.getTime() - date.getTime()) / (1000 * 60 * 60));
-    
+
     if (diffInHours < 24) return 'Recently';
     if (diffInHours < 24 * 7) return 'This week';
     return 'Earlier';
@@ -72,32 +72,37 @@ export function EncounterInsightCard({ score, user }: EncounterInsightCardProps)
   const getDetectionMethodInfo = () => {
     const hasGPS = score.gpsScore && score.gpsScore > 0;
     const hasBLE = score.bluetoothScore && score.bluetoothScore > 0;
-    
+
     if (hasGPS && hasBLE) {
       return {
         icon: <Radar size={16} color="#FF9800" />,
         label: 'Hybrid Detection',
         color: '#FF9800',
-        description: 'GPS + Bluetooth BLE'
+        description: 'GPS + Bluetooth BLE',
       };
     } else if (hasBLE) {
       return {
         icon: <Bluetooth size={16} color="#4CAF50" />,
         label: 'Bluetooth BLE',
         color: '#4CAF50',
-        description: 'Close proximity detection'
+        description: 'Close proximity detection',
       };
     } else {
       return {
         icon: <Wifi size={16} color="#2196F3" />,
         label: 'GPS Location',
         color: '#2196F3',
-        description: 'Location-based detection'
+        description: 'Location-based detection',
       };
     }
   };
 
   const detectionMethod = getDetectionMethodInfo();
+  const photoUri = Array.isArray(user.photos)
+    ? user.photos.find((url): url is string => typeof url === 'string' && url.length > 0)
+    : undefined;
+  const publicName = getPublicDisplayName(user);
+  const initial = publicName.charAt(0).toUpperCase();
 
   return (
     <View style={styles.card}>
@@ -105,17 +110,25 @@ export function EncounterInsightCard({ score, user }: EncounterInsightCardProps)
         colors={['#f8f9fa', '#ffffff']}
         style={styles.cardBackground}
       />
-      
+
       {/* Header with user info */}
       <View style={styles.header}>
         <View style={styles.userInfo}>
-          <Image source={{ uri: user.photos[0] }} style={styles.avatar} />
+          {photoUri ? (
+            <Image source={{ uri: photoUri }} style={styles.avatar} />
+          ) : (
+            <View style={[styles.avatar, styles.avatarPlaceholder]}>
+              <Text style={styles.avatarInitial}>{initial}</Text>
+            </View>
+          )}
           <View style={styles.userDetails}>
-            <Text style={styles.userName}>{user.name}</Text>
-            <Text style={styles.userAge}>{user.age} years old</Text>
+            <Text style={styles.userName}>{publicName}</Text>
+            {typeof user.age === 'number' && user.age > 0 && (
+              <Text style={styles.userAge}>{user.age} years old</Text>
+            )}
           </View>
         </View>
-        
+
         <View style={[styles.scoreBadge, { backgroundColor: getScoreColor(score.score) }]}>
           <Zap size={16} color="white" />
           <Text style={styles.scoreText}>{Math.round(score.score)}</Text>
@@ -129,7 +142,7 @@ export function EncounterInsightCard({ score, user }: EncounterInsightCardProps)
           <Text style={styles.detectionMethodTitle}>{detectionMethod.label}</Text>
         </View>
         <Text style={styles.detectionMethodDescription}>{detectionMethod.description}</Text>
-        
+
         {/* Method-specific scores */}
         <View style={styles.methodScores}>
           {score.gpsScore && score.gpsScore > 0 && (
@@ -166,12 +179,12 @@ export function EncounterInsightCard({ score, user }: EncounterInsightCardProps)
             <Text style={styles.statNumber}>{getEncounterFrequency()}</Text>
             <Text style={styles.statLabel}>Shared times</Text>
           </View>
-          
+
           <View style={styles.statItem}>
             <Text style={styles.statNumber}>{getProximityBand()}</Text>
             <Text style={styles.statLabel}>Estimated proximity</Text>
           </View>
-          
+
           <View style={styles.statItem}>
             <Text style={styles.statNumber}>{getDurationBand()}</Text>
             <Text style={styles.statLabel}>Time nearby</Text>
@@ -185,27 +198,27 @@ export function EncounterInsightCard({ score, user }: EncounterInsightCardProps)
           <Clock size={16} color="#666" />
           <Text style={styles.lastEncounterTitle}>Most recent activity</Text>
         </View>
-          <Text style={styles.lastEncounterTime}>{formatTimeAgo(score.lastEncounter)}</Text>
+        <Text style={styles.lastEncounterTime}>{formatTimeAgo(score.lastEncounter)}</Text>
       </View>
 
       {/* Score Breakdown */}
       <View style={styles.scoreBreakdown}>
         <Text style={styles.scoreBreakdownTitle}>Match Score Breakdown</Text>
-        
+
         <View style={styles.scoreBar}>
           <View style={styles.scoreBarLabel}>
             <Text style={styles.scoreBarText}>Frequency</Text>
             <Text style={styles.scoreBarValue}>{Math.round(score.frequencyScore)}</Text>
           </View>
           <View style={styles.scoreBarTrack}>
-            <View 
+            <View
               style={[
-                styles.scoreBarFill, 
-                { 
-                  width: `${score.frequencyScore}%`, 
-                  backgroundColor: '#4CAF50' 
-                }
-              ]} 
+                styles.scoreBarFill,
+                {
+                  width: `${score.frequencyScore}%`,
+                  backgroundColor: '#4CAF50',
+                },
+              ]}
             />
           </View>
         </View>
@@ -216,14 +229,14 @@ export function EncounterInsightCard({ score, user }: EncounterInsightCardProps)
             <Text style={styles.scoreBarValue}>{Math.round(score.proximityScore)}</Text>
           </View>
           <View style={styles.scoreBarTrack}>
-            <View 
+            <View
               style={[
-                styles.scoreBarFill, 
-                { 
-                  width: `${score.proximityScore}%`, 
-                  backgroundColor: '#2196F3' 
-                }
-              ]} 
+                styles.scoreBarFill,
+                {
+                  width: `${score.proximityScore}%`,
+                  backgroundColor: '#2196F3',
+                },
+              ]}
             />
           </View>
         </View>
@@ -234,14 +247,14 @@ export function EncounterInsightCard({ score, user }: EncounterInsightCardProps)
             <Text style={styles.scoreBarValue}>{Math.round(score.recencyScore)}</Text>
           </View>
           <View style={styles.scoreBarTrack}>
-            <View 
+            <View
               style={[
-                styles.scoreBarFill, 
-                { 
-                  width: `${score.recencyScore}%`, 
-                  backgroundColor: '#FF9800' 
-                }
-              ]} 
+                styles.scoreBarFill,
+                {
+                  width: `${score.recencyScore}%`,
+                  backgroundColor: '#FF9800',
+                },
+              ]}
             />
           </View>
         </View>
@@ -288,6 +301,16 @@ const styles = StyleSheet.create({
     height: 50,
     borderRadius: 25,
     marginRight: 12,
+  },
+  avatarPlaceholder: {
+    backgroundColor: '#2d2d3a',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarInitial: {
+    fontSize: 20,
+    fontFamily: 'Inter-Bold',
+    color: 'rgba(255,255,255,0.75)',
   },
   userDetails: {
     flex: 1,
@@ -439,9 +462,7 @@ const styles = StyleSheet.create({
     fontFamily: 'Inter-Regular',
     color: '#666',
   },
-  scoreBreakdown: {
-    
-  },
+  scoreBreakdown: {},
   scoreBreakdownTitle: {
     fontSize: 16,
     fontFamily: 'Inter-Bold',

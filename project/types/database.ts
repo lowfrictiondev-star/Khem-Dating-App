@@ -437,8 +437,8 @@ export interface Database {
       }
       calculate_enhanced_proximity_score: {
         Args: {
-          target_profile_id: string
-          other_profile_id?: string
+          p_target_profile_id: string
+          p_other_profile_id?: string
         }
         Returns: {
           other_profile_id: string
@@ -459,6 +459,12 @@ export interface Database {
         Args: {
           user1_id: string
           user2_id: string
+        }
+        Returns: boolean
+      }
+      is_username_available: {
+        Args: {
+          p_username: string
         }
         Returns: boolean
       }

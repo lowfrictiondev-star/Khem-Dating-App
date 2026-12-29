@@ -34,8 +34,14 @@ export default function DebugScreen() {
 
   const testConnection = async () => {
     setConnectionStatus('testing');
+    if (!supabase) {
+      remoteLogger.error('Debug: Supabase is not configured');
+      setConnectionStatus('failed');
+      return;
+    }
+
     try {
-      const { data, error } = await supabase.from('profiles').select('count').limit(1);
+      const { error } = await supabase.from('profiles').select('count').limit(1);
       if (error) {
         remoteLogger.error('Debug: Supabase connection failed', error);
         setConnectionStatus('failed');
@@ -59,7 +65,7 @@ export default function DebugScreen() {
   const handleExportLogs = async () => {
     try {
       const logString = await remoteLogger.exportLogs();
-      
+
       if (Share.share) {
         await Share.share({
           message: logString,

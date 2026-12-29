@@ -275,12 +275,22 @@ class DatingPreferencesService {
             (a.id ?? 0) - (b.id ?? 0)
         );
 
+        const cleanUsername =
+          typeof profile.username === 'string' && !profile.username.includes('@')
+            ? profile.username.trim() || null
+            : null;
+        const cleanName =
+          typeof profile.name === 'string' && !profile.name.includes('@')
+            ? profile.name.trim()
+            : '';
+
         const userProfile: UserProfile = {
           id: profile.id,
-          name: profile.name || '',
+          username: cleanUsername,
+          name: cleanName,
           age: profile.age ?? 0,
           bio: profile.bio || '',
-          location: (profile as any).location_name || '',
+          location: profile.location_name || '',
           occupation: profile.occupation || '',
           verified: profile.verified || false,
           interests: Array.isArray(profile.interests) ? profile.interests : [],

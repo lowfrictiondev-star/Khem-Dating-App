@@ -1,6 +1,6 @@
 import React from 'react';
 import { View, Text, Image, StyleSheet, TouchableOpacity } from 'react-native';
-import { Match } from '@/types/User';
+import { Match, getPublicDisplayName } from '@/types/User';
 
 interface MatchCardProps {
   match: Match;
@@ -11,18 +11,32 @@ export function MatchCard({ match, onPress }: MatchCardProps) {
   const timeAgo = (date: Date) => {
     const now = new Date();
     const diffInHours = Math.floor((now.getTime() - date.getTime()) / (1000 * 60 * 60));
-    
+
     if (diffInHours < 1) return 'Just now';
     if (diffInHours < 24) return `${diffInHours}h ago`;
     const diffInDays = Math.floor(diffInHours / 24);
     return `${diffInDays}d ago`;
   };
 
+  const photoUri = Array.isArray(match.user.photos)
+    ? match.user.photos.find((url): url is string => typeof url === 'string' && url.length > 0)
+    : undefined;
+  const publicName = getPublicDisplayName(match.user);
+  const initial = publicName.charAt(0).toUpperCase();
+
   return (
     <TouchableOpacity style={styles.container} onPress={onPress}>
-      <Image source={{ uri: match.user.photos[0] }} style={styles.image} />
+      {photoUri ? (
+        <Image source={{ uri: photoUri }} style={styles.image} />
+      ) : (
+        <View style={[styles.image, styles.imagePlaceholder]}>
+          <Text style={styles.placeholderInitial}>{initial}</Text>
+        </View>
+      )}
       <View style={styles.overlay}>
-        <Text style={styles.name}>{match.user.name}</Text>
+        <Text style={styles.name} numberOfLines={1}>
+          {publicName}
+        </Text>
         <Text style={styles.timeText}>Matched {timeAgo(match.matchedAt)}</Text>
       </View>
     </TouchableOpacity>
@@ -45,6 +59,17 @@ const styles = StyleSheet.create({
   image: {
     width: '100%',
     height: '100%',
+  },
+  imagePlaceholder: {
+    backgroundColor: '#2d2d3a',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingBottom: 32,
+  },
+  placeholderInitial: {
+    fontSize: 36,
+    fontFamily: 'Inter-Bold',
+    color: 'rgba(255,255,255,0.6)',
   },
   overlay: {
     position: 'absolute',

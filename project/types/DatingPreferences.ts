@@ -63,6 +63,7 @@ export type Religion =
 
 export interface UserProfile {
   id: string;
+  username?: string | null;
   name: string;
   age: number;
   bio: string;

@@ -11,7 +11,21 @@ import {
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Pencil, MapPin, Briefcase, Heart, Star, Shield, Bell, Lock, CircleHelp as HelpCircle, LogOut, RefreshCw, ChevronRight, Trash2 } from 'lucide-react-native';
+import {
+  Pencil,
+  MapPin,
+  Briefcase,
+  Heart,
+  Star,
+  Shield,
+  Bell,
+  Lock,
+  CircleHelp as HelpCircle,
+  LogOut,
+  RefreshCw,
+  ChevronRight,
+  Trash2,
+} from 'lucide-react-native';
 import { PhotoManager } from '@/components/PhotoManager';
 import { PrivacySettingsModal } from '@/components/PrivacySettingsModal';
 import { NotificationSettingsModal } from '@/components/NotificationSettingsModal';
@@ -24,7 +38,11 @@ import { profileService } from '@/services/ProfileService';
 import { datingPreferencesService } from '@/services/DatingPreferencesService';
 import { proximityService } from '@/services/ProximityService';
 import { useAuth } from '@/hooks/useAuth';
-import { PrivacySettings, NotificationSettings } from '@/types/User';
+import {
+  PrivacySettings,
+  NotificationSettings,
+  getFullName,
+} from '@/types/User';
 import { DatingPreferences } from '@/types/DatingPreferences';
 import { Database } from '@/types/database';
 import { router, useFocusEffect } from 'expo-router';
@@ -45,17 +63,18 @@ export default function ProfileScreen() {
   const [signingOut, setSigningOut] = useState(false);
   const [showDeleteAccountModal, setShowDeleteAccountModal] = useState(false);
   const [deletingAccount, setDeletingAccount] = useState(false);
-  const [datingPreferences, setDatingPreferences] = useState<DatingPreferences | null>(null);
-  
+  const [datingPreferences, setDatingPreferences] =
+    useState<DatingPreferences | null>(null);
+
   const [privacySettings, setPrivacySettings] = useState<PrivacySettings>(
     privacyService.getDefaultPrivacySettings()
   );
-  const [notificationSettings, setNotificationSettings] = useState<NotificationSettings>(
-    notificationService.getNotificationSettings()
-  );
+  const [notificationSettings, setNotificationSettings] =
+    useState<NotificationSettings>(notificationService.getNotificationSettings());
 
   const [profileData, setProfileData] = useState({
     id: user?.id || '',
+    username: null as string | null,
     name: '',
     age: 0,
     bio: '',
@@ -77,6 +96,7 @@ export default function ProfileScreen() {
       } else if (profile) {
         setProfileData({
           id: user.id,
+          username: profile.username ?? null,
           name: profile.name || '',
           age: profile.age || 0,
           bio: profile.bio || '',
@@ -89,7 +109,7 @@ export default function ProfileScreen() {
         if (profile.photos && profile.photos.length > 0) {
           console.log('Profile: Loaded photos:', {
             count: profile.photos.length,
-            photoIds: profile.photos.map(p => p.id)
+            photoIds: profile.photos.map(p => p.id),
           });
           setUserPhotos(profile.photos);
         } else {
@@ -108,7 +128,8 @@ export default function ProfileScreen() {
     if (!user?.id) return;
 
     try {
-      const { preferences, error } = await datingPreferencesService.getDatingPreferences(user.id);
+      const { preferences, error } =
+        await datingPreferencesService.getDatingPreferences(user.id);
       if (error) {
         console.error('Failed to load dating preferences:', error);
       } else {
@@ -128,7 +149,10 @@ export default function ProfileScreen() {
       proximityService.setUserPrivacySettings(settings);
     } catch (error) {
       console.error('Failed to load privacy settings:', error);
-      Alert.alert('Privacy Settings', 'Your saved privacy settings could not be loaded.');
+      Alert.alert(
+        'Privacy Settings',
+        'Your saved privacy settings could not be loaded.'
+      );
     }
   }, [user?.id]);
 
@@ -141,7 +165,12 @@ export default function ProfileScreen() {
     loadPrivacySettings();
     initializeServices();
     loadDatingPreferences();
-  }, [loadDatingPreferences, loadPrivacySettings, loadUserProfile, initializeServices]);
+  }, [
+    loadDatingPreferences,
+    loadPrivacySettings,
+    loadUserProfile,
+    initializeServices,
+  ]);
 
   useFocusEffect(
     useCallback(() => {
@@ -165,7 +194,7 @@ export default function ProfileScreen() {
   const handlePhotosUpdated = (photos: ProfilePhoto[]) => {
     console.log('📱 Profile: Photos updated callback received:', {
       photosLength: photos.length,
-      photoIds: photos.map(p => p.id)
+      photoIds: photos.map(p => p.id),
     });
     setUserPhotos(photos);
   };
@@ -206,16 +235,16 @@ export default function ProfileScreen() {
           style: 'destructive',
           onPress: async () => {
             setSigningOut(true);
-            
+
             try {
               console.log('🚪 Profile: Starting sign out process...');
-              
+
               // Clear any local state
               setUserPhotos([]);
-              
+
               // Sign out from auth service
               const { error } = await signOut();
-              
+
               if (error) {
                 console.error('🚪 Profile: Sign out error:', error);
                 Alert.alert('Error', 'Failed to sign out. Please try again.');
@@ -227,7 +256,10 @@ export default function ProfileScreen() {
               }
             } catch (error) {
               console.error('🚪 Profile: Sign out catch error:', error);
-              Alert.alert('Error', 'An unexpected error occurred while signing out.');
+              Alert.alert(
+                'Error',
+                'An unexpected error occurred while signing out.'
+              );
             } finally {
               setSigningOut(false);
             }
@@ -249,7 +281,10 @@ export default function ProfileScreen() {
       proximityService.setUserPrivacySettings(settings);
     } catch (error) {
       console.error('Failed to save privacy settings:', error);
-      Alert.alert('Privacy Settings', 'Your privacy settings could not be saved.');
+      Alert.alert(
+        'Privacy Settings',
+        'Your privacy settings could not be saved.'
+      );
     }
   };
 
@@ -276,7 +311,10 @@ export default function ProfileScreen() {
         router.replace('/(auth)');
       } else {
         console.error('Profile: Account deletion failed:', error);
-        Alert.alert('Error', error || 'Failed to delete account. Please try again.');
+        Alert.alert(
+          'Error',
+          error || 'Failed to delete account. Please try again.'
+        );
       }
     } catch (error) {
       console.error('Profile: Account deletion error:', error);
@@ -288,9 +326,7 @@ export default function ProfileScreen() {
 
   if (loading) {
     return (
-      <LinearGradient
-        colors={colors.gradient.hero}
-        style={styles.container}>
+      <LinearGradient colors={colors.gradient.hero} style={styles.container}>
         <SafeAreaView style={styles.container}>
           <View style={styles.loadingContainer}>
             <Text style={styles.loadingText}>Loading profile...</Text>
@@ -300,15 +336,26 @@ export default function ProfileScreen() {
     );
   }
 
+  const cleanUsername =
+    typeof profileData.username === 'string' &&
+    !profileData.username.includes('@')
+      ? profileData.username.trim()
+      : '';
+  const fullName = getFullName(profileData);
+  const headerName = fullName || cleanUsername || 'Set your name';
+  const showUsernameSubtitle =
+    cleanUsername.length > 0 &&
+    cleanUsername.toLowerCase() !== headerName.toLowerCase();
+
   return (
-    <LinearGradient
-      colors={colors.gradient.hero}
-      style={styles.container}>
+    <LinearGradient colors={colors.gradient.hero} style={styles.container}>
       <SafeAreaView style={styles.container}>
         <View style={styles.header}>
           <Text style={styles.title}>Profile</Text>
           <View style={styles.headerActions}>
-            <TouchableOpacity onPress={handleRefresh} style={styles.refreshButton}>
+            <TouchableOpacity
+              onPress={handleRefresh}
+              style={styles.refreshButton}>
               <RefreshCw size={20} color="white" />
             </TouchableOpacity>
             <TouchableOpacity onPress={handleEditProfile}>
@@ -317,8 +364,8 @@ export default function ProfileScreen() {
           </View>
         </View>
 
-        <ScrollView 
-          style={styles.content} 
+        <ScrollView
+          style={styles.content}
           showsVerticalScrollIndicator={false}
           refreshControl={
             <RefreshControl refreshing={refreshing} onRefresh={handleRefresh} />
@@ -334,9 +381,18 @@ export default function ProfileScreen() {
             />
 
             <View style={styles.profileInfo}>
-              <Text style={styles.profileName}>
-                {profileData.name || 'Set your name'}{profileData.age > 0 ? `, ${profileData.age}` : ''}
+              <Text
+                style={[
+                  styles.profileName,
+                  !showUsernameSubtitle && styles.profileNameSpacing,
+                ]}>
+                {headerName}
+                {profileData.age > 0 ? `, ${profileData.age}` : ''}
               </Text>
+
+              {showUsernameSubtitle && (
+                <Text style={styles.profileUsername}>@{cleanUsername}</Text>
+              )}
 
               {profileData.location ? (
                 <View style={styles.infoRow}>
@@ -430,7 +486,7 @@ export default function ProfileScreen() {
                 />
               </View>
 
-              <TouchableOpacity 
+              <TouchableOpacity
                 style={styles.settingItem}
                 onPress={() => handleSettingsPress('privacy')}>
                 <View style={styles.settingLeft}>
@@ -439,7 +495,7 @@ export default function ProfileScreen() {
                 </View>
               </TouchableOpacity>
 
-              <TouchableOpacity 
+              <TouchableOpacity
                 style={styles.settingItem}
                 onPress={() => handleSettingsPress('notifications')}>
                 <View style={styles.settingLeft}>
@@ -448,7 +504,7 @@ export default function ProfileScreen() {
                 </View>
               </TouchableOpacity>
 
-              <TouchableOpacity 
+              <TouchableOpacity
                 style={styles.settingItem}
                 onPress={() => handleSettingsPress('preferences')}>
                 <View style={styles.settingLeft}>
@@ -457,7 +513,7 @@ export default function ProfileScreen() {
                 </View>
               </TouchableOpacity>
 
-              <TouchableOpacity 
+              <TouchableOpacity
                 style={styles.settingItem}
                 onPress={() => handleSettingsPress('help')}>
                 <View style={styles.settingLeft}>
@@ -599,6 +655,15 @@ const styles = StyleSheet.create({
     fontSize: 24,
     fontFamily: 'Inter-Bold',
     color: '#333',
+    marginBottom: 2,
+  },
+  profileNameSpacing: {
+    marginBottom: 12,
+  },
+  profileUsername: {
+    fontSize: 15,
+    fontFamily: 'Inter-Medium',
+    color: '#666',
     marginBottom: 12,
   },
   infoRow: {

@@ -11,7 +11,7 @@ import {
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Heart, X, MapPin, Briefcase, Star, Shield } from 'lucide-react-native';
-import { User } from '@/types/User';
+import { User, getPublicDisplayName } from '@/types/User';
 
 const { width: screenWidth, height: screenHeight } = Dimensions.get('window');
 
@@ -45,12 +45,13 @@ export function SwipeCard({
 
   const safePhotoIndex = Math.min(currentPhotoIndex, Math.max(0, photos.length - 1));
   const currentPhotoUri = photos[safePhotoIndex];
-  const initial = (user.name || 'K').charAt(0).toUpperCase();
+  const publicName = getPublicDisplayName(user);
+  const initial = publicName.charAt(0).toUpperCase();
 
   const displayName =
     typeof user.age === 'number' && user.age > 0
-      ? `${user.name || 'Khem User'}, ${user.age}`
-      : user.name || 'Khem User';
+      ? `${publicName}, ${user.age}`
+      : publicName;
 
   const locationParts: string[] = [];
   if (typeof user.location === 'string' && user.location.trim().length > 0) {

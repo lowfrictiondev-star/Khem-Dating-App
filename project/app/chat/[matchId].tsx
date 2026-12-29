@@ -27,7 +27,7 @@ import {
 import { useAuth } from '@/hooks/useAuth';
 import { messagingService } from '@/services/MessagingService';
 import { Database } from '@/types/database';
-import { User } from '@/types/User';
+import { User, getPublicDisplayName } from '@/types/User';
 import { colors } from '@/theme/colors';
 
 type Message = Database['public']['Tables']['messages']['Row'];
@@ -274,7 +274,8 @@ export default function ChatScreen() {
         (url): url is string => typeof url === 'string' && url.length > 0
       )
     : undefined;
-  const initial = (otherUser?.name || 'K').charAt(0).toUpperCase();
+  const otherDisplayName = otherUser ? getPublicDisplayName(otherUser) : null;
+  const initial = (otherDisplayName || 'K').charAt(0).toUpperCase();
   const canSend = draft.trim().length > 0 && Boolean(conversationId) && !sending;
 
   const renderMessage = ({ item }: { item: Message }) => {
@@ -332,7 +333,9 @@ export default function ChatScreen() {
             disabled={!otherUser?.id}
             accessibilityRole="button"
             accessibilityLabel={
-              otherUser?.name ? `View ${otherUser.name}'s profile` : 'View profile'
+              otherDisplayName
+                ? `View ${otherDisplayName}'s profile`
+                : 'View profile'
             }
             onPress={handleOpenProfile}>
             {avatarUri ? (
@@ -345,7 +348,7 @@ export default function ChatScreen() {
 
             <View style={styles.headerText}>
               <Text style={styles.headerName} numberOfLines={1}>
-                {otherUser?.name || 'Chat'}
+                {otherDisplayName || 'Chat'}
               </Text>
               {otherUser?.location ? (
                 <Text style={styles.headerSubtitle} numberOfLines={1}>
@@ -410,7 +413,7 @@ export default function ChatScreen() {
                   <View style={styles.emptyState}>
                     <MessageCircle size={48} color="#ccc" />
                     <Text style={styles.emptyTitle}>
-                      Say hello to {otherUser?.name || 'your match'}!
+                      Say hello to {otherDisplayName || 'your match'}!
                     </Text>
                     <Text style={styles.emptySubtext}>
                       You both liked each other — break the ice.

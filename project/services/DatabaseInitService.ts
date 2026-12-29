@@ -29,25 +29,26 @@ class DatabaseInitService {
       await this.createNotificationSettingsTable();
       await this.createPrivacySettingsTable();
       await this.createPrivateZonesTable();
-      
+
       // Create functions and triggers
       await this.createDatabaseFunctions();
       await this.createTriggers();
-      
+
       // Create storage bucket and policies
       await this.createStorageBucket();
       await this.createStoragePolicies();
 
       this.initialized = true;
       remoteLogger.info('DatabaseInit: Database initialization completed successfully');
-      
+
       return { success: true, error: null };
     } catch (error) {
+      const err = error instanceof Error ? error : new Error(String(error));
       remoteLogger.error('DatabaseInit: Database initialization failed', {
-        message: error.message,
-        stack: error.stack
+        message: err.message,
+        stack: err.stack,
       });
-      return { success: false, error: error as Error };
+      return { success: false, error: err };
     }
   }
 
@@ -59,7 +60,7 @@ class DatabaseInitService {
     try {
       remoteLogger.debug(`DatabaseInit: Executing ${description}`);
       const { error } = await supabase.rpc('exec_sql', { sql_query: sql });
-      
+
       if (error) {
         // Try direct execution if RPC fails
         const { error: directError } = await supabase.from('_temp').select('1').limit(0);
@@ -67,7 +68,7 @@ class DatabaseInitService {
           throw new Error(`Failed to execute ${description}: ${error.message}`);
         }
       }
-      
+
       remoteLogger.info(`DatabaseInit: Successfully executed ${description}`);
     } catch (error) {
       remoteLogger.error(`DatabaseInit: Failed to execute ${description}`, error);
@@ -76,10 +77,14 @@ class DatabaseInitService {
   }
 
   private async createProfilesTable(): Promise<void> {
+    if (!supabase) {
+      throw new Error('Supabase not configured');
+    }
+
     try {
       // Test if profiles table exists and has required structure
-      const { data, error } = await supabase.from('profiles').select('id').limit(1);
-      
+      const { error } = await supabase.from('profiles').select('id').limit(1);
+
       if (error) {
         remoteLogger.warn('DatabaseInit: Profiles table may need updates', { error: error.message });
       } else {
@@ -92,10 +97,14 @@ class DatabaseInitService {
   }
 
   private async createProfilePhotosTable(): Promise<void> {
+    if (!supabase) {
+      throw new Error('Supabase not configured');
+    }
+
     try {
       // Test if profile_photos table exists
-      const { data, error } = await supabase.from('profile_photos').select('id').limit(1);
-      
+      const { error } = await supabase.from('profile_photos').select('id').limit(1);
+
       if (error) {
         remoteLogger.warn('DatabaseInit: Profile photos table may need creation', { error: error.message });
       } else {
@@ -108,10 +117,14 @@ class DatabaseInitService {
   }
 
   private async createUserInteractionsTable(): Promise<void> {
+    if (!supabase) {
+      throw new Error('Supabase not configured');
+    }
+
     try {
       // Test if user_interactions table exists
-      const { data, error } = await supabase.from('user_interactions').select('id').limit(1);
-      
+      const { error } = await supabase.from('user_interactions').select('id').limit(1);
+
       if (error) {
         remoteLogger.warn('DatabaseInit: User interactions table may need creation', { error: error.message });
       } else {
@@ -124,10 +137,14 @@ class DatabaseInitService {
   }
 
   private async createMatchesTable(): Promise<void> {
+    if (!supabase) {
+      throw new Error('Supabase not configured');
+    }
+
     try {
       // Test if matches table exists
-      const { data, error } = await supabase.from('matches').select('id').limit(1);
-      
+      const { error } = await supabase.from('matches').select('id').limit(1);
+
       if (error) {
         remoteLogger.warn('DatabaseInit: Matches table may need creation', { error: error.message });
       } else {
@@ -504,7 +521,7 @@ class DatabaseInitService {
     try {
       // Use direct table operations instead of raw SQL for better compatibility
       remoteLogger.info('DatabaseInit: Executing SQL operations via Supabase client');
-      
+
       // The actual table creation will be handled by individual methods
       // using Supabase client operations instead of raw SQL
     } catch (error) {
@@ -518,6 +535,14 @@ class DatabaseInitService {
     missingTables: string[];
     error: Error | null;
   }> {
+    if (!supabase) {
+      return {
+        tablesExist: false,
+        missingTables: [],
+        error: new Error('Supabase not configured'),
+      };
+    }
+
     try {
       const requiredTables = [
         'profiles',

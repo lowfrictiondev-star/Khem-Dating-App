@@ -14,17 +14,30 @@ import {
 import { LinearGradient } from 'expo-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Link, router } from 'expo-router';
-import { Zap, Mail, Lock, User, MapPin, Briefcase, Eye, EyeOff, ArrowLeft } from 'lucide-react-native';
+import {
+  AtSign,
+  Mail,
+  Lock,
+  User,
+  MapPin,
+  Briefcase,
+  Eye,
+  EyeOff,
+  ArrowLeft,
+} from 'lucide-react-native';
 import { useAuth } from '@/hooks/useAuth';
 import { DatingPreferencesForm } from '@/components/DatingPreferencesForm';
 import { DatingPreferences } from '@/types/DatingPreferences';
 import { supabase } from '@/lib/supabase';
 import { colors } from '@/theme/colors';
 
+const USERNAME_REGEX = /^[a-z0-9_.]{3,20}$/;
+
 export default function SignUpScreen() {
   const [showPreferencesForm, setShowPreferencesForm] = useState(false);
   const [formData, setFormData] = useState({
     email: '',
+    username: '',
     password: '',
     confirmPassword: '',
     name: '',
@@ -34,19 +47,43 @@ export default function SignUpScreen() {
   });
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [checkingUsername, setCheckingUsername] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { signUp } = useAuth();
-  const [pendingProfileData, setPendingProfileData] = useState<any>(null);
+  const [pendingProfileData, setPendingProfileData] = useState<Record<string, any> | null>(null);
 
-  const updateFormData = (field: string, value: string) => {
-    setFormData(prev => ({ ...prev, [field]: value }));
+  const updateFormData = (field: keyof typeof formData, value: string) => {
+    setFormData((prev) => ({ ...prev, [field]: value }));
     setError(null);
   };
 
   const validateForm = () => {
-    if (!formData.email || !formData.password || !formData.name || !formData.age) {
+    const trimmedEmail = formData.email.trim();
+    const normalizedUsername = formData.username.trim().toLowerCase();
+    const trimmedName = formData.name.trim();
+    const trimmedAge = formData.age.trim();
+
+    if (
+      !trimmedEmail ||
+      !normalizedUsername ||
+      !formData.password ||
+      !trimmedName ||
+      !trimmedAge
+    ) {
       setError('Please fill in all required fields');
+      return false;
+    }
+
+    if (!USERNAME_REGEX.test(normalizedUsername)) {
+      setError(
+        'Username must be 3-20 characters using only letters, numbers, underscores, or periods'
+      );
+      return false;
+    }
+
+    if (trimmedName.includes('@')) {
+      setError('Please enter your full name, not an email address');
       return false;
     }
 
@@ -60,7 +97,12 @@ export default function SignUpScreen() {
       return false;
     }
 
-    const age = parseInt(formData.age);
+    if (!/^\d+$/.test(trimmedAge)) {
+      setError('Please enter a valid age (18-100)');
+      return false;
+    }
+
+    const age = parseInt(trimmedAge, 10);
     if (isNaN(age) || age < 18 || age > 100) {
       setError('Please enter a valid age (18-100)');
       return false;
@@ -70,13 +112,44 @@ export default function SignUpScreen() {
   };
 
   const handleInitialSignUp = async () => {
+    if (checkingUsername || loading) return;
     if (!validateForm()) return;
 
+    const normalizedUsername = formData.username.trim().toLowerCase();
+    const cleanedName = formData.name.trim();
+    const age = parseInt(formData.age.trim(), 10);
+
+    // Pre-check username availability before sending the user through DatingPreferencesForm
+    if (supabase) {
+      setCheckingUsername(true);
+      try {
+        const { data: isAvailable, error: availabilityError } = await supabase.rpc(
+          'is_username_available',
+          { p_username: normalizedUsername }
+        );
+
+        if (availabilityError) {
+          console.warn(
+            'SignUp: Username availability check failed, will re-check on submit:',
+            availabilityError.message
+          );
+        } else if (isAvailable === false) {
+          setError('That username is already taken. Please choose another.');
+          return;
+        }
+      } catch (rpcError) {
+        console.warn('SignUp: Username availability check threw:', rpcError);
+      } finally {
+        setCheckingUsername(false);
+      }
+    }
+
     const profileData = {
-      name: formData.name,
-      age: parseInt(formData.age),
-      location: formData.location || '',
-      occupation: formData.occupation || '',
+      username: normalizedUsername,
+      name: cleanedName,
+      age,
+      location_name: formData.location.trim(),
+      occupation: formData.occupation.trim(),
       bio: '',
       verified: false,
       interests: [],
@@ -86,12 +159,17 @@ export default function SignUpScreen() {
     setShowPreferencesForm(true);
   };
 
-  const handlePreferencesComplete = async (personalInfo: any, preferences: Partial<DatingPreferences>) => {
+  const handlePreferencesComplete = async (
+    personalInfo: any,
+    preferences: Partial<DatingPreferences>
+  ) => {
+    if (loading || !pendingProfileData) return;
+
     setLoading(true);
     setError(null);
-    
+
     console.log('SignUp: Starting preferences completion process');
-    
+
     const completeProfileData = {
       ...pendingProfileData,
       relationship_status: personalInfo.relationshipStatus,
@@ -105,32 +183,59 @@ export default function SignUpScreen() {
       religion: personalInfo.religion,
     };
 
-    console.log('SignUp: Attempting to sign up with complete profile:', {
-      email: formData.email,
+    console.log('SignUp: Attempting sign up', {
+      username: pendingProfileData.username,
       hasPersonalInfo: !!personalInfo,
       hasPreferences: !!preferences,
-      profileData: completeProfileData
     });
 
     try {
-      const { user, error: signUpError } = await signUp(formData.email, formData.password, completeProfileData);
+      const { user, error: signUpError } = await signUp(
+        formData.email.trim().toLowerCase(),
+        formData.password,
+        completeProfileData
+      );
 
       if (signUpError) {
         console.error('SignUp: Error:', signUpError.message);
         setError(signUpError.message);
         setLoading(false);
-        setShowPreferencesForm(false); // Go back to main form
+        setShowPreferencesForm(false);
         return;
       }
 
-      if (user) {
-        console.log('SignUp: User created successfully, saving preferences...');
-        
-        // Try to save preferences, but don't fail if it doesn't work
+      if (!user) {
+        console.error('SignUp: No user returned');
+        setError('Sign up failed. Please try again.');
+        setLoading(false);
+        setShowPreferencesForm(false);
+        return;
+      }
+
+      // Check whether signUp produced an active session (works before useAuth.ts forwards session)
+      const sessionResult = supabase ? await supabase.auth.getSession() : null;
+      const activeSession = sessionResult?.data?.session ?? null;
+
+      if (!activeSession) {
+        setLoading(false);
+        Alert.alert(
+          'Verify your email',
+          'Your account has been created. Please confirm your email address, then sign in to finish setting up your preferences.',
+          [
+            {
+              text: 'Go to Sign In',
+              onPress: () => router.replace('/(auth)/sign-in'),
+            },
+          ]
+        );
+        return;
+      }
+
+      console.log('SignUp: Session active, saving preferences...');
+
+      // Try to save preferences, but don't block onboarding if it fails
+      if (supabase) {
         try {
-          console.log('SignUp: Attempting to save dating preferences...');
-          
-          // Simple preference save without complex service calls
           const { error: prefsError } = await supabase
             .from('dating_preferences')
             .upsert({
@@ -151,28 +256,23 @@ export default function SignUpScreen() {
             });
 
           if (prefsError) {
-            console.warn('SignUp: Preferences save failed, but continuing:', prefsError.message);
+            console.warn('SignUp: Preferences save failed, continuing:', prefsError.message);
           } else {
             console.log('SignUp: Preferences saved successfully');
           }
         } catch (prefsError) {
-          console.warn('SignUp: Preferences save threw error, but continuing:', prefsError);
+          console.warn('SignUp: Preferences save threw error, continuing:', prefsError);
         }
-        
-        console.log('SignUp: Redirecting to main app');
-        
-        // Small delay to ensure auth state is updated
-        setTimeout(() => {
-          router.replace('/(tabs)');
-        }, 500);
-      } else {
-        console.error('SignUp: No user returned');
-        setError('Sign up failed. Please try again.');
-        setLoading(false);
-        setShowPreferencesForm(false);
       }
-    } catch (error) {
-      console.error('SignUp: Unexpected error during sign up:', error);
+
+      console.log('SignUp: Redirecting to main app');
+
+      // Small delay until we inspect hooks/useAuth.ts to confirm immediate auth-state sync
+      setTimeout(() => {
+        router.replace('/(tabs)');
+      }, 500);
+    } catch (err) {
+      console.error('SignUp: Unexpected error during sign up:', err);
       setError('Sign up failed. Please check your connection and try again.');
       setLoading(false);
       setShowPreferencesForm(false);
@@ -193,20 +293,17 @@ export default function SignUpScreen() {
     );
   }
 
+  const isBusy = checkingUsername || loading;
+
   return (
-    <LinearGradient
-      colors={colors.gradient.hero}
-      style={styles.container}>
+    <LinearGradient colors={colors.gradient.hero} style={styles.container}>
       <SafeAreaView style={styles.container}>
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
           style={styles.container}>
-          
           {/* Header */}
           <View style={styles.header}>
-            <TouchableOpacity 
-              style={styles.backButton}
-              onPress={() => router.back()}>
+            <TouchableOpacity style={styles.backButton} onPress={() => router.back()}>
               <ArrowLeft size={24} color="white" />
             </TouchableOpacity>
             <View style={styles.logoContainer}>
@@ -224,14 +321,13 @@ export default function SignUpScreen() {
             style={styles.formContainer}
             showsVerticalScrollIndicator={false}
             contentContainerStyle={styles.scrollContent}>
-            
             {/* Error Message */}
             {error && (
               <View style={styles.errorContainer}>
                 <Text style={styles.errorText}>{error}</Text>
               </View>
             )}
-            
+
             {/* Form */}
             <View style={styles.form}>
               <View style={styles.inputContainer}>
@@ -247,6 +343,23 @@ export default function SignUpScreen() {
                   autoCorrect={false}
                 />
               </View>
+
+              <View style={[styles.inputContainer, styles.usernameInputContainer]}>
+                <AtSign size={20} color="#666" />
+                <TextInput
+                  style={styles.input}
+                  placeholder="Username *"
+                  placeholderTextColor="#999"
+                  value={formData.username}
+                  onChangeText={(value) => updateFormData('username', value)}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  maxLength={20}
+                />
+              </View>
+              <Text style={styles.helperText}>
+                Shown on Discover, Matches, and Chat (3-20 chars: letters, numbers, _ or .)
+              </Text>
 
               <View style={styles.inputContainer}>
                 <User size={20} color="#666" />
@@ -341,11 +454,15 @@ export default function SignUpScreen() {
               </View>
 
               <TouchableOpacity
-                style={[styles.signUpButton, loading && styles.buttonDisabled]}
+                style={[styles.signUpButton, isBusy && styles.buttonDisabled]}
                 onPress={handleInitialSignUp}
-                disabled={loading}>
+                disabled={isBusy}>
                 <Text style={styles.signUpButtonText}>
-                  {loading ? 'Creating Account...' : 'Continue'}
+                  {checkingUsername
+                    ? 'Checking Username...'
+                    : loading
+                      ? 'Creating Account...'
+                      : 'Continue'}
                 </Text>
               </TouchableOpacity>
             </View>
@@ -447,6 +564,16 @@ const styles = StyleSheet.create({
     marginBottom: 16,
     borderWidth: 1,
     borderColor: '#e9ecef',
+  },
+  usernameInputContainer: {
+    marginBottom: 6,
+  },
+  helperText: {
+    fontSize: 12,
+    fontFamily: 'Inter-Regular',
+    color: '#666',
+    marginLeft: 4,
+    marginBottom: 16,
   },
   input: {
     flex: 1,

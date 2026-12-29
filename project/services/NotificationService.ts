@@ -9,6 +9,8 @@ Notifications.setNotificationHandler({
     shouldShowAlert: true,
     shouldPlaySound: true,
     shouldSetBadge: true,
+    shouldShowBanner: true,
+    shouldShowList: true,
   }),
 });
 
@@ -49,11 +51,17 @@ class NotificationService {
       // Get push token for remote notifications
       if (Platform.OS !== 'web') {
         try {
-          const token = await Notifications.getExpoPushTokenAsync({
-            projectId: Constants.expoConfig?.projectId,
-          });
-          this.pushToken = token.data;
-          console.log('Push token:', this.pushToken);
+          const projectId: string | undefined =
+            Constants.expoConfig?.extra?.eas?.projectId ??
+            Constants.easConfig?.projectId;
+
+          if (!projectId) {
+            console.warn('Expo EAS projectId is not configured; skipping push token fetch');
+          } else {
+            const token = await Notifications.getExpoPushTokenAsync({ projectId });
+            this.pushToken = token.data;
+            console.log('Push token:', this.pushToken);
+          }
         } catch (error) {
           console.error('Failed to get push token:', error);
         }
@@ -123,7 +131,7 @@ class NotificationService {
   }
 
   async sendProximityNotification(count: number, venueName?: string): Promise<void> {
-    const body = venueName 
+    const body = venueName
       ? `${count} potential matches nearby at ${venueName}`
       : `${count} potential matches in your area`;
 

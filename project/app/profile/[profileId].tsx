@@ -28,7 +28,7 @@ import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/hooks/useAuth';
 import { matchingService } from '@/services/MatchingService';
 import { mapProfileRowToUser } from '@/services/MessagingService';
-import { User } from '@/types/User';
+import { User, getPublicDisplayName, getFullName } from '@/types/User';
 import { colors } from '@/theme/colors';
 
 const { width: screenWidth, height: screenHeight } = Dimensions.get('window');
@@ -88,6 +88,7 @@ export default function ProfileDetailScreen() {
         .select(
           `
           id,
+          username,
           name,
           age,
           bio,
@@ -185,7 +186,7 @@ export default function ProfileDetailScreen() {
   const handleInteraction = async (action: InteractionAction) => {
     if (!user?.id || !profileId || isOwnProfile || submittingRef.current) return;
 
-    const targetName = profile?.name || 'this user';
+    const targetName = profile ? getPublicDisplayName(profile) : 'this user';
     submittingRef.current = true;
     setSubmittingAction(action);
 
@@ -304,12 +305,16 @@ export default function ProfileDetailScreen() {
     Math.max(0, photos.length - 1)
   );
   const currentPhotoUri = photos[safePhotoIndex];
-  const initial = (profile.name || 'K').charAt(0).toUpperCase();
+  const publicName = getPublicDisplayName(profile);
+  const fullName = getFullName(profile);
+  const showFullNameSubtitle =
+    fullName !== null && fullName.toLowerCase() !== publicName.toLowerCase();
+  const initial = publicName.charAt(0).toUpperCase();
 
   const displayName =
     typeof profile.age === 'number' && profile.age > 0
-      ? `${profile.name || 'Khem User'}, ${profile.age}`
-      : profile.name || 'Khem User';
+      ? `${publicName}, ${profile.age}`
+      : publicName;
 
   const location =
     typeof profile.location === 'string' ? profile.location.trim() : '';
@@ -402,7 +407,12 @@ export default function ProfileDetailScreen() {
         {/* Details sheet */}
         <View style={styles.detailsSheet}>
           <View style={styles.nameRow}>
-            <Text style={styles.name}>{displayName}</Text>
+            <View style={styles.nameBlock}>
+              <Text style={styles.name}>{displayName}</Text>
+              {showFullNameSubtitle && (
+                <Text style={styles.fullNameSubtitle}>{fullName}</Text>
+              )}
+            </View>
             {matchId && (
               <View style={styles.matchPill}>
                 <Heart size={12} color={colors.accent} fill={colors.accent} />
@@ -450,7 +460,7 @@ export default function ProfileDetailScreen() {
             location.length === 0 &&
             occupation.length === 0 && (
               <Text style={styles.emptyBioText}>
-                {profile.name || 'This user'} hasn't added profile details yet.
+                {publicName} hasn't added profile details yet.
               </Text>
             )}
         </View>
@@ -469,7 +479,7 @@ export default function ProfileDetailScreen() {
               onPress={() => handleOpenChat(matchId)}>
               <MessageCircle size={18} color="white" />
               <Text style={styles.messageButtonText}>
-                Message {profile.name || 'Match'}
+                Message {publicName}
               </Text>
             </TouchableOpacity>
           ) : interactionStatus === 'like' ||
@@ -479,13 +489,13 @@ export default function ProfileDetailScreen() {
               <Text style={styles.statusText}>
                 You{' '}
                 {interactionStatus === 'super_like' ? 'super-liked' : 'liked'}{' '}
-                {profile.name || 'them'} — waiting for them to like you back.
+                {publicName} — waiting for them to like you back.
               </Text>
             </View>
           ) : interactionStatus === 'pass' ? (
             <View style={styles.statusBar}>
               <Text style={styles.statusText}>
-                You passed on {profile.name || 'this profile'}.
+                You passed on {publicName}.
               </Text>
             </View>
           ) : (
@@ -642,16 +652,24 @@ const styles = StyleSheet.create({
   },
   nameRow: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     justifyContent: 'space-between',
     gap: 12,
     marginBottom: 10,
+  },
+  nameBlock: {
+    flexShrink: 1,
   },
   name: {
     fontSize: 28,
     fontFamily: 'Inter-Bold',
     color: '#222',
-    flexShrink: 1,
+  },
+  fullNameSubtitle: {
+    fontSize: 15,
+    fontFamily: 'Inter-Medium',
+    color: '#666',
+    marginTop: 2,
   },
   matchPill: {
     flexDirection: 'row',
@@ -661,6 +679,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 12,
+    marginTop: 4,
   },
   matchPillText: {
     fontSize: 12,

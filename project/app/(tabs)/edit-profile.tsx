@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   View,
   Text,
@@ -16,13 +16,18 @@ import { ArrowLeft, Save } from 'lucide-react-native';
 import { useAuth } from '@/hooks/useAuth';
 import { profileService } from '@/services/ProfileService';
 import { supabase } from '@/lib/supabase';
+import { getFullName } from '@/types/User';
 import { colors } from '@/theme/colors';
 
+const USERNAME_REGEX = /^[a-z0-9_.]{3,20}$/;
+
 export default function EditProfileScreen() {
-  const { user } = useAuth();
+  const { user, updateProfile } = useAuth();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [originalUsername, setOriginalUsername] = useState('');
   const [formData, setFormData] = useState({
+    username: '',
     name: '',
     age: '',
     bio: '',
@@ -32,11 +37,7 @@ export default function EditProfileScreen() {
   });
   const [interestsText, setInterestsText] = useState('');
 
-  useEffect(() => {
-    loadProfile();
-  }, [user?.id]);
-
-  const loadProfile = async () => {
+  const loadProfile = useCallback(async () => {
     if (!user?.id) return;
 
     try {
@@ -48,8 +49,15 @@ export default function EditProfileScreen() {
       }
 
       if (profile) {
+        const safeUsername =
+          typeof profile.username === 'string' && !profile.username.includes('@')
+            ? profile.username.trim().toLowerCase()
+            : '';
+
+        setOriginalUsername(safeUsername);
         setFormData({
-          name: profile.name || '',
+          username: safeUsername,
+          name: getFullName(profile) || '',
           age: profile.age?.toString() || '',
           bio: profile.bio || '',
           location_name: profile.location_name || '',
@@ -63,17 +71,48 @@ export default function EditProfileScreen() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [user?.id]);
+
+  useEffect(() => {
+    loadProfile();
+  }, [loadProfile]);
 
   const handleSave = async () => {
     if (!user?.id) return;
 
-    if (!formData.name.trim()) {
+    const normalizedUsername = formData.username.trim().toLowerCase();
+    const trimmedName = formData.name.trim();
+    const trimmedAge = formData.age.trim();
+
+    if (!normalizedUsername) {
+      Alert.alert('Error', 'Please enter a username');
+      return;
+    }
+
+    if (!USERNAME_REGEX.test(normalizedUsername)) {
+      Alert.alert(
+        'Error',
+        'Username must be 3-20 characters using only letters, numbers, underscores, or periods'
+      );
+      return;
+    }
+
+    if (!trimmedName) {
       Alert.alert('Error', 'Please enter your name');
       return;
     }
 
-    const age = parseInt(formData.age);
+    if (trimmedName.includes('@')) {
+      Alert.alert('Error', 'Please enter your name, not an email address');
+      return;
+    }
+
+    if (!/^\d+$/.test(trimmedAge)) {
+      Alert.alert('Error', 'Please enter a valid age (18-100)');
+      return;
+    }
+
+    const age = parseInt(trimmedAge, 10);
     if (isNaN(age) || age < 18 || age > 100) {
       Alert.alert('Error', 'Please enter a valid age (18-100)');
       return;
@@ -82,34 +121,61 @@ export default function EditProfileScreen() {
     setSaving(true);
 
     try {
+      // Only check availability when changing to a different handle
+      if (supabase && normalizedUsername !== originalUsername) {
+        const { data: isAvailable, error: availabilityError } =
+          await supabase.rpc('is_username_available', {
+            p_username: normalizedUsername,
+          });
+
+        if (availabilityError) {
+          console.warn(
+            'EditProfile: Username availability check failed, falling back to DB constraint:',
+            availabilityError.message
+          );
+        } else if (isAvailable === false) {
+          Alert.alert(
+            'Username Taken',
+            'That username is already taken. Please choose another.'
+          );
+          return;
+        }
+      }
+
       const interests = interestsText
         .split(',')
         .map(i => i.trim())
         .filter(i => i.length > 0);
 
-      const { error } = await profileService.ensureProfile(user.id, user.email);
-      if (error) {
-        throw error;
+      const { error: ensureError } = await profileService.ensureProfile(user.id);
+      if (ensureError) {
+        Alert.alert(
+          'Error',
+          ensureError.message || 'Failed to update profile. Please try again.'
+        );
+        return;
       }
 
-      const { data, error: updateError } = await supabase
-        .from('profiles')
-        .update({
-          name: formData.name,
-          age: parseInt(formData.age),
-          bio: formData.bio,
-          location_name: formData.location_name,
-          occupation: formData.occupation,
-          interests,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', user.id)
-        .select()
-        .single();
+      const { error: updateError } = await updateProfile({
+        username: normalizedUsername,
+        name: trimmedName,
+        age,
+        bio: formData.bio.trim(),
+        location_name: formData.location_name.trim(),
+        occupation: formData.occupation.trim(),
+        interests,
+        updated_at: new Date().toISOString(),
+      });
 
       if (updateError) {
-        throw updateError;
+        Alert.alert(
+          'Error',
+          updateError.message || 'Failed to update profile. Please try again.'
+        );
+        return;
       }
+
+      setOriginalUsername(normalizedUsername);
 
       Alert.alert('Success', 'Profile updated successfully', [
         {
@@ -144,7 +210,9 @@ export default function EditProfileScreen() {
     <LinearGradient colors={colors.gradient.hero} style={styles.container}>
       <SafeAreaView style={styles.container}>
         <View style={styles.header}>
-          <TouchableOpacity onPress={() => router.back()} style={styles.backButton}>
+          <TouchableOpacity
+            onPress={() => router.back()}
+            style={styles.backButton}>
             <ArrowLeft size={24} color="white" />
           </TouchableOpacity>
           <Text style={styles.headerTitle}>Edit Profile</Text>
@@ -155,6 +223,23 @@ export default function EditProfileScreen() {
           style={styles.content}
           contentContainerStyle={styles.scrollContent}
           showsVerticalScrollIndicator={false}>
+          <View style={styles.section}>
+            <Text style={styles.label}>Username *</Text>
+            <Text style={styles.hint}>
+              Shown on Discover, Matches, and Chat (3-20 chars: letters,
+              numbers, _ or .)
+            </Text>
+            <TextInput
+              style={styles.input}
+              placeholder="Your username"
+              placeholderTextColor="#999"
+              value={formData.username}
+              onChangeText={value => updateFormData('username', value)}
+              autoCapitalize="none"
+              autoCorrect={false}
+              maxLength={20}
+            />
+          </View>
 
           <View style={styles.section}>
             <Text style={styles.label}>Name *</Text>
@@ -163,7 +248,7 @@ export default function EditProfileScreen() {
               placeholder="Your name"
               placeholderTextColor="#999"
               value={formData.name}
-              onChangeText={(value) => updateFormData('name', value)}
+              onChangeText={value => updateFormData('name', value)}
               autoCapitalize="words"
             />
           </View>
@@ -175,7 +260,7 @@ export default function EditProfileScreen() {
               placeholder="Your age"
               placeholderTextColor="#999"
               value={formData.age}
-              onChangeText={(value) => updateFormData('age', value)}
+              onChangeText={value => updateFormData('age', value)}
               keyboardType="numeric"
             />
           </View>
@@ -187,7 +272,7 @@ export default function EditProfileScreen() {
               placeholder="Tell us about yourself..."
               placeholderTextColor="#999"
               value={formData.bio}
-              onChangeText={(value) => updateFormData('bio', value)}
+              onChangeText={value => updateFormData('bio', value)}
               multiline
               numberOfLines={4}
               textAlignVertical="top"
@@ -201,7 +286,7 @@ export default function EditProfileScreen() {
               placeholder="City, State"
               placeholderTextColor="#999"
               value={formData.location_name}
-              onChangeText={(value) => updateFormData('location_name', value)}
+              onChangeText={value => updateFormData('location_name', value)}
               autoCapitalize="words"
             />
           </View>
@@ -213,14 +298,16 @@ export default function EditProfileScreen() {
               placeholder="Your job title"
               placeholderTextColor="#999"
               value={formData.occupation}
-              onChangeText={(value) => updateFormData('occupation', value)}
+              onChangeText={value => updateFormData('occupation', value)}
               autoCapitalize="words"
             />
           </View>
 
           <View style={styles.section}>
             <Text style={styles.label}>Interests</Text>
-            <Text style={styles.hint}>Separate with commas (e.g., Hiking, Coffee, Photography)</Text>
+            <Text style={styles.hint}>
+              Separate with commas (e.g., Hiking, Coffee, Photography)
+            </Text>
             <TextInput
               style={styles.input}
               placeholder="Your interests"

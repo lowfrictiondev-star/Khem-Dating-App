@@ -19,7 +19,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { SwipeCard } from '@/components/SwipeCard';
 import { ProximityMatchCard } from '@/components/ProximityMatchCard';
-import { User } from '@/types/User';
+import { User, getPublicDisplayName } from '@/types/User';
 import { UserProfile } from '@/types/DatingPreferences';
 import { useAuth } from '@/hooks/useAuth';
 import { useProximityMatching, ProximityMatch } from '@/hooks/useProximityMatching';
@@ -68,9 +68,19 @@ function mapProfileToCardUser(profile: UserProfile): User {
     .map(photo => (typeof photo === 'string' ? photo : (photo as ProfilePhotoItem)?.photo_url))
     .filter((url): url is string => Boolean(url));
 
+  const cleanUsername =
+    typeof profile.username === 'string' && !profile.username.includes('@')
+      ? profile.username.trim() || null
+      : null;
+  const cleanName =
+    typeof profile.name === 'string' && !profile.name.includes('@')
+      ? profile.name.trim()
+      : '';
+
   return {
     id: profile.id,
-    name: profile.name || 'Khem User',
+    username: cleanUsername,
+    name: cleanName,
     age: typeof profile.age === 'number' ? profile.age : 0,
     bio: profile.bio || '',
     photos,
@@ -339,7 +349,7 @@ export default function DiscoverScreen() {
           }
           Alert.alert(
             "It's a Match!",
-            `You and ${targetUser.name} liked each other.`,
+            `You and ${getPublicDisplayName(targetUser)} liked each other.`,
             [
               { text: 'Keep browsing', style: 'cancel' },
               ...(newMatchId
@@ -440,6 +450,7 @@ export default function DiscoverScreen() {
       return;
     }
 
+    const pmDisplayName = getPublicDisplayName(pm);
     submittingRef.current = true;
     setSubmittingAction(action);
 
@@ -452,7 +463,7 @@ export default function DiscoverScreen() {
         const pgCode = (result.error as { code?: string }).code;
         if (pgCode === '23505') {
           await loadDiscoverData();
-          Alert.alert('Already responded', `You already interacted with ${pm.name}.`);
+          Alert.alert('Already responded', `You already interacted with ${pmDisplayName}.`);
           return;
         }
         console.error(`Failed to ${action} profile:`, result.error.message);
@@ -490,7 +501,7 @@ export default function DiscoverScreen() {
         setSelectedProximityMatch(null);
         Alert.alert(
           "It's a Match!",
-          `You and ${pm.name} liked each other.`,
+          `You and ${pmDisplayName} liked each other.`,
           [
             { text: 'Keep browsing', style: 'cancel' },
             ...(newMatchId
@@ -506,7 +517,7 @@ export default function DiscoverScreen() {
       } else {
         Alert.alert(
           action === 'super_like' ? 'Super Like sent!' : 'Like sent!',
-          `If ${pm.name} likes you back, you'll match right away.`
+          `If ${pmDisplayName} likes you back, you'll match right away.`
         );
       }
     } catch (err) {
@@ -618,6 +629,10 @@ export default function DiscoverScreen() {
   const selectedInteraction = selectedProximityMatch
     ? interactionsByProfile[selectedProximityMatch.id]
     : undefined;
+
+  const selectedProximityDisplayName = selectedProximityMatch
+    ? getPublicDisplayName(selectedProximityMatch)
+    : '';
 
   const showSmartMatchesView = showProximityMatches && proximityMatches.length > 0;
   const detectionMethods = getDetectionMethods();
@@ -818,7 +833,7 @@ export default function DiscoverScreen() {
               {selectedProximityMatch && (
                 <>
                   <Text style={styles.encounterTitle}>
-                    {selectedProximityMatch.name || 'Nearby Match'} — Encounter details
+                    {selectedProximityDisplayName} — Encounter details
                   </Text>
 
                   <ScrollView
@@ -887,7 +902,7 @@ export default function DiscoverScreen() {
                           <View style={styles.statusBanner}>
                             <Heart size={16} color={colors.accent} fill={colors.accent} />
                             <Text style={styles.statusBannerText}>
-                              You and {selectedProximityMatch.name} are matched!
+                              You and {selectedProximityDisplayName} are matched!
                             </Text>
                           </View>
                           <TouchableOpacity
@@ -895,7 +910,7 @@ export default function DiscoverScreen() {
                             onPress={() => handleOpenChat(selectedMatchId)}>
                             <MessageCircle size={18} color="white" />
                             <Text style={styles.sendMessageButtonText} numberOfLines={1}>
-                              Message {selectedProximityMatch.name}
+                              Message {selectedProximityDisplayName}
                             </Text>
                           </TouchableOpacity>
                         </>
@@ -906,13 +921,13 @@ export default function DiscoverScreen() {
                           <Text style={styles.statusBannerText}>
                             You{' '}
                             {selectedInteraction === 'super_like' ? 'super-liked' : 'liked'}{' '}
-                            {selectedProximityMatch.name} — waiting for them to like you back.
+                            {selectedProximityDisplayName} — waiting for them to like you back.
                           </Text>
                         </View>
                       ) : selectedInteraction === 'pass' ? (
                         <View style={styles.statusBanner}>
                           <Text style={styles.statusBannerText}>
-                            You passed on {selectedProximityMatch.name}.
+                            You passed on {selectedProximityDisplayName}.
                           </Text>
                         </View>
                       ) : (

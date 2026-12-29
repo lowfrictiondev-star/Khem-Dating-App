@@ -17,6 +17,7 @@ import { Search, MessageCircle } from 'lucide-react-native';
 import { useAuth } from '@/hooks/useAuth';
 // Match the exact filename casing in services/ (e.g., MessagingService vs messagingservice)
 import { messagingService, ConversationSummary } from '@/services/MessagingService';
+import { getPublicDisplayName, getFullName } from '@/types/User';
 import { colors } from '@/theme/colors';
 
 function formatRelativeTime(date: Date): string {
@@ -99,13 +100,17 @@ export default function MessagesScreen() {
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const filteredConversations = conversations.filter(conversation => {
     if (!normalizedQuery) return true;
-    const nameMatch = (conversation.otherUser.name || '')
+    const displayNameMatch = getPublicDisplayName(conversation.otherUser)
       .toLowerCase()
       .includes(normalizedQuery);
+    const fullName = getFullName(conversation.otherUser);
+    const fullNameMatch = fullName
+      ? fullName.toLowerCase().includes(normalizedQuery)
+      : false;
     const previewMatch = (conversation.lastMessage?.content || '')
       .toLowerCase()
       .includes(normalizedQuery);
-    return nameMatch || previewMatch;
+    return displayNameMatch || fullNameMatch || previewMatch;
   });
 
   const handleConversationPress = (conversation: ConversationSummary) => {
@@ -168,9 +173,8 @@ export default function MessagesScreen() {
                         (url): url is string => typeof url === 'string' && url.length > 0
                       )
                     : undefined;
-                  const initial = (conversation.otherUser.name || 'K')
-                    .charAt(0)
-                    .toUpperCase();
+                  const displayName = getPublicDisplayName(conversation.otherUser);
+                  const initial = displayName.charAt(0).toUpperCase();
                   const lastMessage = conversation.lastMessage;
                   const hasUnread = conversation.unreadCount > 0;
                   const previewText = lastMessage
@@ -195,7 +199,7 @@ export default function MessagesScreen() {
                       <View style={styles.conversationContent}>
                         <View style={styles.conversationHeader}>
                           <Text style={styles.conversationName} numberOfLines={1}>
-                            {conversation.otherUser.name}
+                            {displayName}
                           </Text>
                           <Text style={styles.conversationTime}>
                             {formatRelativeTime(conversation.sortTime)}
@@ -229,11 +233,11 @@ export default function MessagesScreen() {
                 <View style={styles.emptyState}>
                   <MessageCircle size={64} color="#ccc" />
                   <Text style={styles.emptyTitle}>
-                    {searchQuery ? 'No conversations found' : 'No messages yet'}
+                    {normalizedQuery ? 'No conversations found' : 'No messages yet'}
                   </Text>
                   <Text style={styles.emptySubtext}>
-                    {searchQuery
-                      ? 'Try searching for a different name'
+                    {normalizedQuery
+                      ? 'Try searching for a different username or name'
                       : 'Start conversations with your Khem matches!'}
                   </Text>
                 </View>

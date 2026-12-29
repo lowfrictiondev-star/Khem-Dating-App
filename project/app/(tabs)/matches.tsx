@@ -15,7 +15,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { MatchCard } from '@/components/MatchCard';
-import { Match } from '@/types/User';
+import { Match, getPublicDisplayName } from '@/types/User';
 import { useAuth } from '@/hooks/useAuth';
 import { useProximityMatching, ProximityMatch } from '@/hooks/useProximityMatching';
 import { matchingService } from '@/services/MatchingService';
@@ -278,6 +278,16 @@ export default function MatchesScreen() {
     ? interactionsByProfile[selectedProximityMatch.id]
     : undefined;
 
+  const selectedDisplayName = selectedMatch
+    ? getPublicDisplayName(selectedMatch.user)
+    : '';
+  const selectedProximityDisplayName = selectedProximityMatch
+    ? getPublicDisplayName(selectedProximityMatch)
+    : '';
+  const matchedEntryDisplayName = matchedEntry
+    ? getPublicDisplayName(matchedEntry.user)
+    : '';
+
   // Order message rows by most recent message timestamp (falling back to matchedAt)
   const messageSortedMatches = [...matches].sort((a, b) => {
     const timeA = new Date(
@@ -344,7 +354,8 @@ export default function MatchesScreen() {
                     contentContainerStyle={styles.matchesRow}>
                     {proximityMatches.map(pm => {
                       const avatarUri = getFirstPhotoUri(pm.photos);
-                      const initial = (pm.name || 'K').charAt(0).toUpperCase();
+                      const pmDisplayName = getPublicDisplayName(pm);
+                      const initial = pmDisplayName.charAt(0).toUpperCase();
                       return (
                         <TouchableOpacity
                           key={pm.id}
@@ -361,7 +372,7 @@ export default function MatchesScreen() {
                             </View>
                           )}
                           <Text style={styles.nearbyName} numberOfLines={1}>
-                            {pm.name}
+                            {pmDisplayName}
                           </Text>
                           <View style={styles.nearbyMethodRow}>
                             {pm.encounterMethod === 'bluetooth' ? (
@@ -404,7 +415,8 @@ export default function MatchesScreen() {
                     <View style={styles.messagesContainer}>
                       {messageSortedMatches.map(match => {
                         const avatarUri = getFirstPhotoUri(match.user.photos);
-                        const initial = (match.user.name || 'K').charAt(0).toUpperCase();
+                        const matchDisplayName = getPublicDisplayName(match.user);
+                        const initial = matchDisplayName.charAt(0).toUpperCase();
                         const summary = messageSummaries[match.id];
                         const lastMessage = summary?.lastMessage;
                         const hasUnread = (summary?.unreadCount ?? 0) > 0;
@@ -427,7 +439,7 @@ export default function MatchesScreen() {
                             )}
                             <View style={styles.messageContent}>
                               <Text style={styles.messageName} numberOfLines={1}>
-                                {match.user.name}
+                                {matchDisplayName}
                               </Text>
                               <Text
                                 style={[
@@ -486,8 +498,8 @@ export default function MatchesScreen() {
                 <Text style={styles.modalCloseText}>Close</Text>
               </TouchableOpacity>
               <Text style={styles.encounterTitle}>
-                {selectedMatch?.user.name
-                  ? `${selectedMatch.user.name} — Encounter details`
+                {selectedDisplayName
+                  ? `${selectedDisplayName} — Encounter details`
                   : 'Shared encounter details'}
               </Text>
 
@@ -568,7 +580,7 @@ export default function MatchesScreen() {
                         <View style={styles.statusBanner}>
                           <Heart size={16} color={colors.accent} fill={colors.accent} />
                           <Text style={styles.statusBannerText}>
-                            You and {selectedProximityMatch.name} are matched!
+                            You and {selectedProximityDisplayName} are matched!
                           </Text>
                         </View>
                         <TouchableOpacity
@@ -576,7 +588,7 @@ export default function MatchesScreen() {
                           onPress={() => handleOpenChat(matchedEntry.id)}>
                           <MessageCircle size={18} color="white" />
                           <Text style={styles.sendMessageButtonText} numberOfLines={1}>
-                            Message {matchedEntry.user.name}
+                            Message {matchedEntryDisplayName}
                           </Text>
                         </TouchableOpacity>
                       </>
@@ -586,13 +598,13 @@ export default function MatchesScreen() {
                         <Heart size={16} color={colors.accent} />
                         <Text style={styles.statusBannerText}>
                           You {selectedInteraction === 'super_like' ? 'super-liked' : 'liked'}{' '}
-                          {selectedProximityMatch.name} — waiting for them to like you back.
+                          {selectedProximityDisplayName} — waiting for them to like you back.
                         </Text>
                       </View>
                     ) : selectedInteraction === 'pass' ? (
                       <View style={styles.statusBanner}>
                         <Text style={styles.statusBannerText}>
-                          You passed on {selectedProximityMatch.name}.
+                          You passed on {selectedProximityDisplayName}.
                         </Text>
                       </View>
                     ) : (
@@ -603,7 +615,7 @@ export default function MatchesScreen() {
                           onPress={() =>
                             handleInteraction(
                               selectedProximityMatch.id,
-                              selectedProximityMatch.name,
+                              selectedProximityDisplayName,
                               'pass'
                             )
                           }>
@@ -623,7 +635,7 @@ export default function MatchesScreen() {
                           onPress={() =>
                             handleInteraction(
                               selectedProximityMatch.id,
-                              selectedProximityMatch.name,
+                              selectedProximityDisplayName,
                               'super_like'
                             )
                           }>
@@ -643,7 +655,7 @@ export default function MatchesScreen() {
                           onPress={() =>
                             handleInteraction(
                               selectedProximityMatch.id,
-                              selectedProximityMatch.name,
+                              selectedProximityDisplayName,
                               'like'
                             )
                           }>
@@ -666,7 +678,7 @@ export default function MatchesScreen() {
                       onPress={() => handleOpenChat(matchedEntry.id)}>
                       <MessageCircle size={18} color="white" />
                       <Text style={styles.sendMessageButtonText} numberOfLines={1}>
-                        Message {matchedEntry.user.name}
+                        Message {matchedEntryDisplayName}
                       </Text>
                     </TouchableOpacity>
                   </View>

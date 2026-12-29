@@ -13,6 +13,33 @@ export interface MatchWithProfile extends Match {
   otherProfile?: any;
 }
 
+export interface LikeWithProfile extends UserInteraction {
+  from_profile?: any;
+}
+
+function sanitizeUsername(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim();
+  return cleaned.length > 0 && !cleaned.includes('@') ? cleaned : null;
+}
+
+function sanitizeName(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw.trim();
+  return cleaned.length > 0 && !cleaned.includes('@') ? cleaned : '';
+}
+
+function normalizeJoinedProfile(profile: any) {
+  if (!profile || typeof profile !== 'object') return null;
+
+  return {
+    ...profile,
+    username: sanitizeUsername(profile.username),
+    name: sanitizeName(profile.name),
+    location: typeof profile.location_name === 'string' ? profile.location_name : '',
+  };
+}
+
 class MatchingService {
   private get client() {
     if (!supabase) {
@@ -118,6 +145,7 @@ class MatchingService {
           *,
           profile1:profiles!matches_profile1_id_fkey(
             id,
+            username,
             name,
             age,
             bio,
@@ -129,6 +157,7 @@ class MatchingService {
           ),
           profile2:profiles!matches_profile2_id_fkey(
             id,
+            username,
             name,
             age,
             bio,
@@ -147,17 +176,17 @@ class MatchingService {
         return { matches: [], error };
       }
 
-      // Add the other profile for easier access, normalizing location_name -> location
-      const matchesWithOtherProfile = (matches || []).map(match => {
-        const rawOther = match.profile1_id === profileId ? match.profile2 : match.profile1;
+      // Normalize joined profiles (clean username/name + location_name -> location)
+      const matchesWithOtherProfile: MatchWithProfile[] = (matches || []).map((match) => {
+        const profile1 = normalizeJoinedProfile(match.profile1);
+        const profile2 = normalizeJoinedProfile(match.profile2);
+        const otherProfile = match.profile1_id === profileId ? profile2 : profile1;
+
         return {
           ...match,
-          otherProfile: rawOther
-            ? {
-                ...rawOther,
-                location: (rawOther as any).location_name || '',
-              }
-            : null,
+          profile1,
+          profile2,
+          otherProfile,
         };
       });
 
@@ -242,7 +271,9 @@ class MatchingService {
 
         return {
           ...profile,
-          location: (profile as any).location_name || '',
+          username: sanitizeUsername(profile.username),
+          name: sanitizeName(profile.name),
+          location: profile.location_name || '',
           photos: [...photos]
             .sort(
               (a, b) =>
@@ -290,7 +321,7 @@ class MatchingService {
     }
   }
 
-  async getLikesReceived(profileId: string): Promise<{ likes: UserInteraction[]; error: Error | null }> {
+  async getLikesReceived(profileId: string): Promise<{ likes: LikeWithProfile[]; error: Error | null }> {
     try {
       const { data: likes, error } = await this.client
         .from('user_interactions')
@@ -298,6 +329,7 @@ class MatchingService {
           *,
           from_profile:profiles!user_interactions_from_profile_id_fkey(
             id,
+            username,
             name,
             age,
             bio,
@@ -312,7 +344,16 @@ class MatchingService {
         .in('interaction_type', ['like', 'super_like'])
         .order('created_at', { ascending: false });
 
-      return { likes: likes || [], error };
+      if (error) {
+        return { likes: [], error };
+      }
+
+      const likesWithProfiles: LikeWithProfile[] = (likes || []).map((like) => ({
+        ...like,
+        from_profile: normalizeJoinedProfile(like.from_profile),
+      }));
+
+      return { likes: likesWithProfiles, error: null };
     } catch (error) {
       return { likes: [], error: error as Error };
     }

@@ -24,6 +24,18 @@ interface ProfilePhotoRow {
   photo_order?: number;
 }
 
+function sanitizeUsername(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim();
+  return cleaned.length > 0 && !cleaned.includes('@') ? cleaned : null;
+}
+
+function sanitizeName(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw.trim();
+  return cleaned.length > 0 && !cleaned.includes('@') ? cleaned : '';
+}
+
 function parseSafeDate(
   value: Date | string | null | undefined,
   fallback: Date
@@ -186,14 +198,16 @@ export function useProximityMatching() {
       } else {
         for (const row of profilesResult.data ?? []) {
           const profileRow = row as Record<string, any>;
+          const cleanName =
+            sanitizeName(profileRow.name) ||
+            sanitizeName(profileRow.full_name) ||
+            sanitizeName(profileRow.display_name);
+
           const mappedUser = {
             ...profileRow,
             id: profileRow.id,
-            name:
-              profileRow.name ||
-              profileRow.full_name ||
-              profileRow.display_name ||
-              'Khem User',
+            username: sanitizeUsername(profileRow.username),
+            name: cleanName,
             age: typeof profileRow.age === 'number' ? profileRow.age : 0,
             bio: profileRow.bio || '',
             photos: extractPhotoUrls(profileRow),

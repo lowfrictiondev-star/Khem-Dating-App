@@ -22,6 +22,7 @@ import {
   X,
 } from 'lucide-react-native';
 import { ProximityMatch } from '@/hooks/useProximityMatching';
+import { getPublicDisplayName } from '@/types/User';
 import { colors } from '@/theme/colors';
 
 const { width: screenWidth } = Dimensions.get('window');
@@ -58,11 +59,12 @@ export function ProximityMatchCard({
   const photoUri = Array.isArray(match.photos)
     ? match.photos.find((url): url is string => typeof url === 'string' && url.length > 0)
     : undefined;
-  const initial = (match.name || 'K').charAt(0).toUpperCase();
+  const publicName = getPublicDisplayName(match);
+  const initial = publicName.charAt(0).toUpperCase();
   const displayName =
     typeof match.age === 'number' && match.age > 0
-      ? `${match.name || 'Khem User'}, ${match.age}`
-      : match.name || 'Khem User';
+      ? `${publicName}, ${match.age}`
+      : publicName;
 
   const hasActions = Boolean(onLike || onSuperLike || onPass);
   const actionsDisabled = disabled || submittingAction !== null;

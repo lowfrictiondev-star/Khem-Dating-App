@@ -28,7 +28,7 @@ import { notificationService } from '@/services/NotificationService';
 import { matchingService } from '@/services/MatchingService';
 import { useAuth } from '@/hooks/useAuth';
 import { useProximityMatching } from '@/hooks/useProximityMatching';
-import { NotificationSettings } from '@/types/User';
+import { NotificationSettings, getPublicDisplayName } from '@/types/User';
 import { colors } from '@/theme/colors';
 
 type NotificationAction = 'like' | 'pass';
@@ -204,7 +204,7 @@ export default function NotificationsScreen() {
             .map(row => ({
               id: row.id,
               otherId: row.otherProfile.id,
-              name: row.otherProfile.name || 'Khem User',
+              name: getPublicDisplayName(row.otherProfile),
               timestamp: parseSafeDate(row.matched_at),
             }))
         );
@@ -216,11 +216,11 @@ export default function NotificationsScreen() {
       } else {
         setLikeItems(
           likesResult.likes.map(like => {
-            const fromProfile = (like as any).from_profile;
+            const fromProfile = like.from_profile;
             return {
               id: String(like.id),
               fromId: like.from_profile_id,
-              name: fromProfile?.name || 'Someone nearby',
+              name: getPublicDisplayName(fromProfile),
               interactionType: like.interaction_type,
               timestamp: parseSafeDate(like.created_at),
             };
@@ -343,16 +343,17 @@ export default function NotificationsScreen() {
           : pm.encounterMethod === 'bluetooth'
             ? 'Bluetooth'
             : 'GPS';
+      const pmDisplayName = getPublicDisplayName(pm);
       items.push({
         id,
         type: 'proximity',
         title: 'Khem Smart Match',
-        message: `Crossed paths with ${pm.name} via ${methodLabel} (${count} ${count === 1 ? 'encounter' : 'encounters'}).`,
+        message: `Crossed paths with ${pmDisplayName} via ${methodLabel} (${count} ${count === 1 ? 'encounter' : 'encounters'}).`,
         timestamp: lastEncounter,
         read: readSet.has(id),
         actionKind: 'proximity',
         targetProfileId: pm.id,
-        targetName: pm.name,
+        targetName: pmDisplayName,
         interactionStatus: interactionsByProfile[pm.id],
         isMatched: matchedProfileIds.has(pm.id),
         isDemo: Boolean(pm.isDemo || isDemoMode),

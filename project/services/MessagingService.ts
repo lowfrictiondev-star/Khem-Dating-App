@@ -42,6 +42,27 @@ interface ProfilePhotoRow {
   photo_order?: number;
 }
 
+function sanitizeUsername(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim();
+  return cleaned.length > 0 && !cleaned.includes('@') ? cleaned : null;
+}
+
+function sanitizeName(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw.trim();
+  return cleaned.length > 0 && !cleaned.includes('@') ? cleaned : '';
+}
+
+function sanitizeJoinedProfile(raw: any) {
+  if (!raw || typeof raw !== 'object') return raw;
+  return {
+    ...raw,
+    username: sanitizeUsername(raw.username),
+    name: sanitizeName(raw.name),
+  };
+}
+
 function parseSafeDate(value: string | null | undefined, fallback = new Date()): Date {
   if (typeof value === 'string' && value.length > 0) {
     const parsed = new Date(value);
@@ -81,10 +102,16 @@ function extractPhotoUrls(profile: Record<string, any>): string[] {
 }
 
 export function mapProfileRowToUser(profile: Record<string, any>): User {
+  const cleanName =
+    sanitizeName(profile.name) ||
+    sanitizeName(profile.full_name) ||
+    sanitizeName(profile.display_name);
+
   return {
     ...profile,
     id: profile.id,
-    name: profile.name || profile.full_name || profile.display_name || 'Khem User',
+    username: sanitizeUsername(profile.username),
+    name: cleanName,
     age: typeof profile.age === 'number' ? profile.age : 0,
     bio: profile.bio || '',
     photos: extractPhotoUrls(profile),
@@ -116,6 +143,7 @@ class MessagingService {
             *,
             profile1:profiles!matches_profile1_id_fkey(
               id,
+              username,
               name,
               age,
               bio,
@@ -127,6 +155,7 @@ class MessagingService {
             ),
             profile2:profiles!matches_profile2_id_fkey(
               id,
+              username,
               name,
               age,
               bio,
@@ -191,21 +220,25 @@ class MessagingService {
           const match = Array.isArray(conversation.match)
             ? conversation.match[0]
             : conversation.match;
+          const profile1 = sanitizeJoinedProfile(match?.profile1);
+          const profile2 = sanitizeJoinedProfile(match?.profile2);
+          const sanitizedMatch = match ? { ...match, profile1, profile2 } : match;
           const rawOther =
-            match?.profile1_id === profileId ? match?.profile2 : match?.profile1;
+            match?.profile1_id === profileId ? profile2 : profile1;
 
           return {
             ...conversation,
-            match,
+            match: sanitizedMatch,
             lastMessage: lastMessageByConv.get(conversation.id) ?? null,
             unreadCount: unreadCountByConv.get(conversation.id) ?? 0,
-            otherProfile: rawOther
-              ? {
-                  ...rawOther,
-                  location: rawOther.location_name || rawOther.location || '',
-                  photos: extractPhotoUrls(rawOther),
-                }
-              : null,
+            otherProfile:
+              rawOther && typeof rawOther === 'object'
+                ? {
+                    ...rawOther,
+                    location: rawOther.location_name || rawOther.location || '',
+                    photos: extractPhotoUrls(rawOther),
+                  }
+                : null,
           };
         }
       );
@@ -346,6 +379,7 @@ class MessagingService {
           *,
           profile1:profiles!matches_profile1_id_fkey(
             id,
+            username,
             name,
             age,
             bio,
@@ -357,6 +391,7 @@ class MessagingService {
           ),
           profile2:profiles!matches_profile2_id_fkey(
             id,
+            username,
             name,
             age,
             bio,
@@ -410,6 +445,7 @@ class MessagingService {
           *,
           sender:profiles(
             id,
+            username,
             name,
             profile_photos(*)
           )
@@ -422,7 +458,17 @@ class MessagingService {
         return { messages: [], error };
       }
 
-      return { messages: [...(messages || [])].reverse(), error: null };
+      const sanitizedMessages: MessageWithSender[] = [...(messages || [])]
+        .reverse()
+        .map((msg: any) => {
+          const rawSender = Array.isArray(msg.sender) ? msg.sender[0] : msg.sender;
+          return {
+            ...msg,
+            sender: sanitizeJoinedProfile(rawSender),
+          };
+        });
+
+      return { messages: sanitizedMessages, error: null };
     } catch (error) {
       return { messages: [], error: error as Error };
     }

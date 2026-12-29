@@ -26,7 +26,10 @@ export interface ProfileWithPhotos extends Profile {
 }
 
 class ProfileService {
-  async ensureProfile(userId: string, userEmail?: string): Promise<{ profile: Profile | null; error: Error | null }> {
+  async ensureProfile(
+    userId: string,
+    _userEmail?: string
+  ): Promise<{ profile: Profile | null; error: Error | null }> {
     if (!supabase) {
       return { profile: null, error: new Error('Supabase not configured') };
     }
@@ -34,8 +37,7 @@ class ProfileService {
     try {
       remoteLogger.info('ProfileService: Ensuring profile exists', {
         userId,
-        userEmail,
-        platform: Platform.OS
+        platform: Platform.OS,
       });
 
       const { data: existingProfiles, error: fetchError, count } = await supabase
@@ -47,7 +49,7 @@ class ProfileService {
         remoteLogger.error('ProfileService: Error checking for existing profile', {
           message: fetchError.message,
           code: fetchError.code,
-          platform: Platform.OS
+          platform: Platform.OS,
         });
         return { profile: null, error: fetchError };
       }
@@ -56,56 +58,50 @@ class ProfileService {
         userId,
         count: count || 0,
         rowsFound: existingProfiles?.length || 0,
-        platform: Platform.OS
+        platform: Platform.OS,
       });
 
-      if (count && count > 1) {
-        remoteLogger.warn('ProfileService: Multiple profiles found! Cleaning up duplicates', {
+      if (existingProfiles && existingProfiles.length > 1) {
+        remoteLogger.warn('ProfileService: Multiple profiles returned for same id; returning newest without deleting', {
           userId,
-          count,
-          platform: Platform.OS
+          count: existingProfiles.length,
+          platform: Platform.OS,
         });
 
-        const sortedProfiles = existingProfiles!.sort((a, b) =>
-          new Date(b.updated_at || b.created_at).getTime() -
-          new Date(a.updated_at || a.created_at).getTime()
+        const sortedProfiles = [...existingProfiles].sort(
+          (a, b) =>
+            new Date(b.updated_at || b.created_at).getTime() -
+            new Date(a.updated_at || a.created_at).getTime()
         );
 
-        const keepProfile = sortedProfiles[0];
-        const deleteIds = sortedProfiles.slice(1).map(p => p.id);
-
-        remoteLogger.info('ProfileService: Keeping newest profile, deleting others', {
-          keepId: keepProfile.id,
-          deleteCount: deleteIds.length
-        });
-
-        for (const id of deleteIds) {
-          await supabase.from('profiles').delete().eq('id', id);
-        }
-
-        return { profile: keepProfile, error: null };
+        return { profile: sortedProfiles[0], error: null };
       }
 
       if (count === 0 || !existingProfiles || existingProfiles.length === 0) {
-        remoteLogger.info('ProfileService: No profile found, creating one', {
+        remoteLogger.info('ProfileService: No profile found, creating placeholder row', {
           userId,
-          platform: Platform.OS
+          platform: Platform.OS,
         });
 
-        const { data: newProfile, error: createError } = await supabase
+        // ignoreDuplicates prevents overwriting a row created concurrently by on_auth_user_created
+        const { data: createdProfile, error: createError } = await supabase
           .from('profiles')
-          .upsert({
-            id: userId,
-            name: userEmail ? userEmail.split('@')[0] : 'User',
-            location_name: '',
-            occupation: '',
-            verified: false,
-            interests: [],
-            created_at: new Date().toISOString(),
-            updated_at: new Date().toISOString(),
-          }, {
-            onConflict: 'id'
-          })
+          .upsert(
+            {
+              id: userId,
+              name: 'Khem User',
+              location_name: '',
+              occupation: '',
+              verified: false,
+              interests: [],
+              created_at: new Date().toISOString(),
+              updated_at: new Date().toISOString(),
+            },
+            {
+              onConflict: 'id',
+              ignoreDuplicates: true,
+            }
+          )
           .select()
           .maybeSingle();
 
@@ -113,24 +109,39 @@ class ProfileService {
           remoteLogger.error('ProfileService: Failed to create profile', {
             message: createError.message,
             code: createError.code,
-            platform: Platform.OS
+            platform: Platform.OS,
           });
           return { profile: null, error: createError };
         }
 
-        remoteLogger.info('ProfileService: Profile created successfully', {
+        let resolvedProfile = createdProfile;
+
+        if (!resolvedProfile) {
+          const { data: refetchedProfile, error: refetchError } = await supabase
+            .from('profiles')
+            .select('*')
+            .eq('id', userId)
+            .maybeSingle();
+
+          if (refetchError) {
+            return { profile: null, error: refetchError };
+          }
+          resolvedProfile = refetchedProfile;
+        }
+
+        remoteLogger.info('ProfileService: Profile ensured successfully', {
           userId,
-          profileId: newProfile?.id,
-          platform: Platform.OS
+          profileId: resolvedProfile?.id,
+          platform: Platform.OS,
         });
 
-        return { profile: newProfile, error: null };
+        return { profile: resolvedProfile, error: null };
       }
 
       remoteLogger.info('ProfileService: Profile exists', {
         userId,
         profileId: existingProfiles[0].id,
-        platform: Platform.OS
+        platform: Platform.OS,
       });
 
       return { profile: existingProfiles[0], error: null };
@@ -139,7 +150,7 @@ class ProfileService {
       remoteLogger.error('ProfileService: ensureProfile catch error', {
         message: err.message,
         stack: err.stack,
-        platform: Platform.OS
+        platform: Platform.OS,
       });
       return { profile: null, error: err };
     }
@@ -169,16 +180,29 @@ class ProfileService {
           message: profileError.message,
           code: profileError.code,
           count: count || 0,
-          platform: Platform.OS
+          platform: Platform.OS,
         });
         return { profile: null, error: profileError };
       }
 
       if (!profile) {
-        remoteLogger.warn('ProfileService: Profile not found, attempting to create', {
+        // Only auto-create a missing row for the currently signed-in user
+        const {
+          data: { user: authUser },
+        } = await supabase.auth.getUser();
+
+        if (!authUser || authUser.id !== profileId) {
+          remoteLogger.warn('ProfileService: Profile not found for target user', {
+            profileId,
+            platform: Platform.OS,
+          });
+          return { profile: null, error: new Error('Profile not found') };
+        }
+
+        remoteLogger.warn('ProfileService: Own profile not found, attempting to create', {
           profileId,
           count: count || 0,
-          platform: Platform.OS
+          platform: Platform.OS,
         });
 
         const { profile: ensuredProfile, error: ensureError } = await this.ensureProfile(profileId);
@@ -186,7 +210,7 @@ class ProfileService {
         if (ensureError || !ensuredProfile) {
           remoteLogger.error('ProfileService: Failed to ensure profile', {
             message: ensureError?.message,
-            platform: Platform.OS
+            platform: Platform.OS,
           });
           return { profile: null, error: ensureError || new Error('Failed to create profile') };
         }
@@ -229,7 +253,7 @@ class ProfileService {
         profileId,
         photosCount: profileWithPhotos.photos.length,
         photoUrls: profileWithPhotos.photos.slice(0, 2).map((p: ProfilePhoto) => p.photo_url),
-        platform: Platform.OS
+        platform: Platform.OS,
       });
 
       return {
@@ -240,7 +264,7 @@ class ProfileService {
       const err = error instanceof Error ? error : new Error(String(error));
       remoteLogger.error('ProfileService: Get profile catch error', {
         message: err.message,
-        platform: Platform.OS
+        platform: Platform.OS,
       });
       return { profile: null, error: err };
     }
@@ -283,7 +307,7 @@ class ProfileService {
 
     try {
       // Use dating preferences service for better compatibility matching
-      const { profiles: compatibleProfiles, error: compatibilityError } = 
+      const { profiles: compatibleProfiles, error: compatibilityError } =
         await datingPreferencesService.getCompatibleProfiles(currentUserId, limit);
 
       if (compatibilityError) {
@@ -320,7 +344,7 @@ class ProfileService {
 
       // Add location filter if provided
       if (location) {
-        query = query.ilike('location', `%${location}%`);
+        query = query.ilike('location_name', `%${location}%`);
       }
 
       // Exclude users we've already interacted with
@@ -367,7 +391,7 @@ class ProfileService {
         fileUri,
         mimeType,
         photoOrder,
-        platform: Platform.OS
+        platform: Platform.OS,
       });
 
       const { profile: ensuredProfile, error: ensureError } = await this.ensureProfile(profileId);
@@ -375,7 +399,7 @@ class ProfileService {
         remoteLogger.error('ProfileService: Cannot upload photo - profile does not exist', {
           profileId,
           error: ensureError?.message,
-          platform: Platform.OS
+          platform: Platform.OS,
         });
         return { photo: null, error: ensureError || new Error('Profile does not exist') };
       }
@@ -388,7 +412,7 @@ class ProfileService {
         exists: fileInfo.exists,
         size: fileInfo.exists && 'size' in fileInfo ? fileInfo.size : 'N/A',
         uri: fileInfo.uri,
-        platform: Platform.OS
+        platform: Platform.OS,
       });
 
       if (!fileInfo.exists) {
@@ -409,14 +433,14 @@ class ProfileService {
         const error = new Error('File too large. Maximum size is 10MB.');
         remoteLogger.error('ProfileService: File too large', {
           fileSize,
-          fileSizeMB: (fileSize / (1024 * 1024)).toFixed(2)
+          fileSizeMB: (fileSize / (1024 * 1024)).toFixed(2),
         });
         return { photo: null, error };
       }
 
       remoteLogger.info('ProfileService: File validation passed', {
         fileSize,
-        fileSizeMB: (fileSize / (1024 * 1024)).toFixed(2)
+        fileSizeMB: (fileSize / (1024 * 1024)).toFixed(2),
       });
 
       remoteLogger.info('ProfileService: Reading file as base64');
@@ -427,7 +451,7 @@ class ProfileService {
 
       remoteLogger.info('ProfileService: Base64 read complete', {
         base64Length: base64String.length,
-        platform: Platform.OS
+        platform: Platform.OS,
       });
 
       const byteCharacters = atob(base64String);
@@ -439,7 +463,7 @@ class ProfileService {
 
       remoteLogger.info('ProfileService: Decoded to Uint8Array', {
         byteLength: bytes.byteLength,
-        platform: Platform.OS
+        platform: Platform.OS,
       });
 
       if (bytes.byteLength === 0) {
@@ -472,7 +496,7 @@ class ProfileService {
       if (!ALLOWED_EXTENSIONS.includes(fileExtension)) {
         remoteLogger.warn('ProfileService: Invalid extension, defaulting to jpg', {
           originalExtension: fileExtension,
-          mimeType
+          mimeType,
         });
         fileExtension = 'jpg';
       }
@@ -480,7 +504,7 @@ class ProfileService {
       remoteLogger.info('ProfileService: Extension determined', {
         fileExtension,
         mimeType,
-        allowedExtensions: ALLOWED_EXTENSIONS
+        allowedExtensions: ALLOWED_EXTENSIONS,
       });
 
       const timestamp = Date.now();
@@ -490,7 +514,7 @@ class ProfileService {
       remoteLogger.info('ProfileService: Uploading to storage', {
         storagePath,
         byteLength: bytes.byteLength,
-        contentType: mimeType || `image/${fileExtension}`
+        contentType: mimeType || `image/${fileExtension}`,
       });
 
       const { data: uploadData, error: uploadError } = await supabase.storage
@@ -504,7 +528,7 @@ class ProfileService {
         remoteLogger.error('ProfileService: Storage upload failed', {
           message: uploadError.message,
           storagePath,
-          platform: Platform.OS
+          platform: Platform.OS,
         });
         return { photo: null, error: uploadError };
       }
@@ -512,7 +536,7 @@ class ProfileService {
       remoteLogger.info('ProfileService: Storage upload successful', {
         path: uploadData.path,
         fullPath: uploadData.fullPath,
-        id: uploadData.id
+        id: uploadData.id,
       });
 
       remoteLogger.info('ProfileService: Verifying upload with storage.download()');
@@ -525,7 +549,7 @@ class ProfileService {
         remoteLogger.error('ProfileService: Verification failed - file not downloadable', {
           downloadError: downloadError?.message,
           downloadSize: downloadData?.size || 0,
-          storagePath
+          storagePath,
         });
 
         await supabase.storage.from('profile-photos').remove([storagePath]);
@@ -533,13 +557,13 @@ class ProfileService {
 
         return {
           photo: null,
-          error: new Error('Upload verification failed. File is not accessible.')
+          error: new Error('Upload verification failed. File is not accessible.'),
         };
       }
 
       remoteLogger.info('ProfileService: Verification successful', {
         downloadSize: downloadData.size,
-        storagePath
+        storagePath,
       });
 
       const { data: { publicUrl } } = supabase.storage
@@ -549,7 +573,7 @@ class ProfileService {
       remoteLogger.info('ProfileService: Generated clean public URL', {
         storagePath,
         publicUrl,
-        platform: Platform.OS
+        platform: Platform.OS,
       });
 
       const { data: photo, error: dbError } = await supabase
@@ -568,7 +592,7 @@ class ProfileService {
         remoteLogger.error('ProfileService: Database insert failed', {
           message: dbError.message,
           code: dbError.code,
-          platform: Platform.OS
+          platform: Platform.OS,
         });
 
         try {
@@ -579,7 +603,7 @@ class ProfileService {
         } catch (cleanupError) {
           const errorMessage = cleanupError instanceof Error ? cleanupError.message : 'Unknown cleanup error';
           remoteLogger.warn('ProfileService: Failed to cleanup file', {
-            message: errorMessage
+            message: errorMessage,
           });
         }
 
@@ -592,7 +616,7 @@ class ProfileService {
         filePath: photo.file_path,
         photoOrder: photo.photo_order,
         isPrimary: photo.is_primary,
-        platform: Platform.OS
+        platform: Platform.OS,
       });
 
       return { photo, error: null };
@@ -601,7 +625,7 @@ class ProfileService {
       remoteLogger.error('ProfileService: Upload catch error', {
         message: err.message,
         stack: err.stack,
-        platform: Platform.OS
+        platform: Platform.OS,
       });
       return { photo: null, error: err };
     }
@@ -642,7 +666,7 @@ class ProfileService {
 
       remoteLogger.info('ProfileService: Found photo to delete', {
         photoId: photo.id,
-        filePath: photo.file_path
+        filePath: photo.file_path,
       });
 
       const { error: dbError } = await supabase.rpc('delete_profile_photo', {
@@ -652,7 +676,7 @@ class ProfileService {
       if (dbError) {
         remoteLogger.error('ProfileService: Failed to delete photo from database', {
           error: dbError.message,
-          photoId
+          photoId,
         });
         return { photos: null, error: dbError };
       }
@@ -687,7 +711,7 @@ class ProfileService {
       const err = error instanceof Error ? error : new Error(String(error));
       remoteLogger.error('ProfileService: Delete photo catch error', {
         message: err.message,
-        platform: Platform.OS
+        platform: Platform.OS,
       });
       return { photos: null, error: err };
     }
@@ -785,6 +809,10 @@ class ProfileService {
     profileId: string,
     settings: Partial<Omit<PrivacySettings, 'id' | 'profile_id' | 'created_at' | 'updated_at'>>
   ): Promise<{ settings: PrivacySettings | null; error: Error | null }> {
+    if (!supabase) {
+      return { settings: null, error: new Error('Supabase not configured') };
+    }
+
     try {
       const { data, error } = await supabase
         .from('privacy_settings')
@@ -803,6 +831,10 @@ class ProfileService {
     profileId: string,
     zone: Omit<PrivateZone, 'id' | 'profile_id' | 'created_at'>
   ): Promise<{ zone: PrivateZone | null; error: Error | null }> {
+    if (!supabase) {
+      return { zone: null, error: new Error('Supabase not configured') };
+    }
+
     try {
       const { data, error } = await supabase
         .from('private_zones')
@@ -820,6 +852,10 @@ class ProfileService {
   }
 
   async removePrivateZone(zoneId: string): Promise<{ error: Error | null }> {
+    if (!supabase) {
+      return { error: new Error('Supabase not configured') };
+    }
+
     try {
       const { error } = await supabase
         .from('private_zones')
