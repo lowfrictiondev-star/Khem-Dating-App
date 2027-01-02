@@ -9,6 +9,7 @@ import {
 } from '@/services/DatingPreferencesService';
 import { User } from '@/types/User';
 import { useAuth } from '@/hooks/useAuth';
+import { useProximityTrackingContext } from '@/hooks/ProximityTrackingContext';
 
 export interface ProximityMatch extends User {
   proximityScore: ProximityScore;
@@ -105,10 +106,14 @@ function buildMatchReason(
 
 export function useProximityMatching() {
   const { user } = useAuth();
+  const {
+    status: trackingStatus,
+    setStatus: setTrackingStatus,
+    isTracking,
+    setIsTracking,
+  } = useProximityTrackingContext();
   const isDemoMode: boolean = false;
   const [proximityMatches, setProximityMatches] = useState<ProximityMatch[]>([]);
-  const [isTracking, setIsTracking] = useState(false);
-  const [permissionsGranted, setPermissionsGranted] = useState(false);
   const [bluetoothStatus, setBluetoothStatus] = useState({
     isScanning: false,
     isAdvertising: false,
@@ -116,31 +121,6 @@ export function useProximityMatching() {
   });
 
   const requestIdRef = useRef(0);
-
-  const initializeProximityTracking = useCallback(async () => {
-    if (!user?.id) {
-      return;
-    }
-
-    try {
-      const settings = await privacyService.loadUserPrivacySettings(user.id);
-      proximityService.setUserPrivacySettings(settings);
-      const initialized = await proximityService.initialize();
-      setPermissionsGranted(initialized);
-
-      if (initialized) {
-        await proximityService.startProximityTracking(user.id);
-        setIsTracking(true);
-
-        if (Platform.OS !== 'web') {
-          const status = proximityService.getBluetoothStatus();
-          setBluetoothStatus(status);
-        }
-      }
-    } catch (error) {
-      console.error('Failed to initialize proximity tracking:', error);
-    }
-  }, [user?.id]);
 
   const updateProximityMatches = useCallback(async () => {
     const requestId = ++requestIdRef.current;
@@ -304,12 +284,13 @@ export function useProximityMatching() {
   const stopProximityTracking = useCallback(async () => {
     await proximityService.stopProximityTracking();
     setIsTracking(false);
+    setTrackingStatus('idle');
     setBluetoothStatus({
       isScanning: false,
       isAdvertising: false,
       activeDevices: 0,
     });
-  }, []);
+  }, [setIsTracking, setTrackingStatus]);
 
   useEffect(() => {
     let isMounted = true;
@@ -352,10 +333,17 @@ export function useProximityMatching() {
   useEffect(() => {
     if (Platform.OS === 'web') return;
 
+    const updateBluetoothStatus = () => {
+      setBluetoothStatus(proximityService.getBluetoothStatus());
+    };
+
+    if (isTracking) {
+      updateBluetoothStatus();
+    }
+
     const statusInterval = setInterval(() => {
       if (isTracking) {
-        const status = proximityService.getBluetoothStatus();
-        setBluetoothStatus(status);
+        updateBluetoothStatus();
       }
     }, 30000);
 
@@ -365,11 +353,10 @@ export function useProximityMatching() {
   return {
     proximityMatches,
     isTracking,
-    permissionsGranted,
+    trackingStatus,
     bluetoothStatus,
     isDemoMode,
     updateProximityMatches,
-    initializeProximityTracking,
     stopProximityTracking,
   };
 }

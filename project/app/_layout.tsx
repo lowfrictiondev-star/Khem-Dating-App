@@ -16,6 +16,10 @@ import { useAuth } from '@/hooks/useAuth';
 import { proximityService } from '@/services/ProximityService';
 import { supabase, hasSupabaseConfig } from '@/lib/supabase';
 import { databaseInitService } from '@/services/DatabaseInitService';
+import {
+  ProximityTrackingContext,
+  ProximityTrackingStatus,
+} from '@/hooks/ProximityTrackingContext';
 
 ExpoSplashScreen.preventAutoHideAsync();
 
@@ -47,6 +51,9 @@ export default function RootLayout() {
   useFrameworkReady();
   const [showSplash, setShowSplash] = useState(true);
   const { user, loading: authLoading } = useAuth();
+  const [proximityTrackingStatus, setProximityTrackingStatus] =
+    useState<ProximityTrackingStatus>('idle');
+  const [isProximityTracking, setIsProximityTracking] = useState(false);
 
   const [fontsLoaded, fontError] = useFonts({
     'Inter-Regular': Inter_400Regular,
@@ -169,22 +176,37 @@ export default function RootLayout() {
     // Initialize GPS + Bluetooth proximity tracking once the user is signed in
   useEffect(() => {
     if (Platform.OS === 'web' || !user?.id) {
+        setProximityTrackingStatus('idle');
+        setIsProximityTracking(false);
       return;
     }
 
     let isMounted = true;
 
     const initializeProximity = async () => {
+      setProximityTrackingStatus('initializing');
+      setIsProximityTracking(false);
+
       try {
         const initialized = await proximityService.initialize();
-        if (initialized && isMounted) {
+        if (!isMounted) return;
+
+        if (initialized) {
           console.log('Proximity service (GPS + BLE) initialized successfully');
           await proximityService.startProximityTracking(user.id);
+          if (isMounted) {
+            setProximityTrackingStatus('active');
+            setIsProximityTracking(true);
+          }
         } else {
           console.log('Proximity service initialization failed or permissions denied');
+          setProximityTrackingStatus('permission-denied');
         }
       } catch (error) {
         console.error('Proximity initialization error:', error);
+        if (isMounted) {
+          setProximityTrackingStatus('error');
+        }
       }
     };
 
@@ -218,7 +240,13 @@ export default function RootLayout() {
   console.log('🎯 RootLayout: Platform:', Platform.OS);
 
   return (
-    <>
+    <ProximityTrackingContext.Provider
+      value={{
+        status: proximityTrackingStatus,
+        setStatus: setProximityTrackingStatus,
+        isTracking: isProximityTracking,
+        setIsTracking: setIsProximityTracking,
+      }}>
       <DevConfigBanner />
       <Stack screenOptions={{ headerShown: false }}>
         {user ? (
@@ -231,6 +259,6 @@ export default function RootLayout() {
         <Stack.Screen name="+not-found" />
       </Stack>
       <StatusBar style="auto" />
-    </>
+    </ProximityTrackingContext.Provider>
   );
 }

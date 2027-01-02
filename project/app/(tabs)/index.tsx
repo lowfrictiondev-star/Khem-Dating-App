@@ -98,7 +98,7 @@ export default function DiscoverScreen() {
     proximityMatches,
     updateProximityMatches,
     isTracking,
-    permissionsGranted,
+    trackingStatus,
     bluetoothStatus,
     isDemoMode,
   } = useProximityMatching();
@@ -566,25 +566,30 @@ export default function DiscoverScreen() {
   };
 
   const getTrackingStatusIcon = () => {
-    if (!permissionsGranted) return <Settings size={16} color="white" />;
     if (Platform.OS === 'web') return <Wifi size={16} color="white" />;
+    if (trackingStatus === 'initializing') return <Settings size={16} color="white" />;
     if (bluetoothStatus.isScanning || bluetoothStatus.isAdvertising) {
       return <Bluetooth size={16} color="white" />;
+    }
+    if (trackingStatus === 'permission-denied' || trackingStatus === 'error') {
+      return <Settings size={16} color="white" />;
     }
     return <MapPin size={16} color="white" />;
   };
 
   const getTrackingStatusText = () => {
     if (isDemoMode) return 'Sample scenarios (not live tracking)';
-    if (!permissionsGranted) return 'Permissions Required';
     if (Platform.OS === 'web') return 'Web Mode (GPS Only)';
+    if (trackingStatus === 'initializing') return 'Starting Live Matching';
+    if (trackingStatus === 'permission-denied') return 'Location Permissions Required';
+    if (trackingStatus === 'error') return 'Tracking Unavailable';
     if (bluetoothStatus.isScanning && bluetoothStatus.isAdvertising) {
       return `BLE Active (${bluetoothStatus.activeDevices} devices)`;
     }
     if (bluetoothStatus.isScanning) return 'BLE Scanning';
     if (bluetoothStatus.isAdvertising) return 'BLE Advertising';
     if (isTracking) return 'GPS Tracking';
-    return 'Tracking Inactive';
+    return trackingStatus === 'active' ? 'Tracking Active' : 'Tracking Inactive';
   };
 
   const getDetectionMethods = () => {
@@ -748,12 +753,13 @@ export default function DiscoverScreen() {
               </View>
             )}
 
-            {!permissionsGranted && (
+            {(trackingStatus === 'permission-denied' ||
+              trackingStatus === 'error') && (
               <View style={styles.permissionBanner}>
                 <Text style={styles.permissionText}>
-                  {isDemoMode
-                    ? 'These sample matches demonstrate the experience; live proximity matching is not enabled yet.'
-                    : 'Live proximity matching is not enabled on this build.'}
+                  {trackingStatus === 'permission-denied'
+                    ? 'Location permissions are required to enable live matching.'
+                    : 'Live matching could not be started. Check location permissions and try again.'}
                 </Text>
               </View>
             )}
